@@ -51,6 +51,7 @@ def test_domain_profile():
     with (
         patch.object(dom.requests, "get", side_effect=get),
         patch.object(dom, "dns_records", return_value=dns_info),
+        patch.object(dom, "website", return_value={}),
     ):
         out = dom.t_domaininfo("john@Acme.com", dev_mode=False)
     raw = next(e["raw"] for e in out if "raw" in e)

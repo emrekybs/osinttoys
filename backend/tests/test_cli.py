@@ -146,7 +146,13 @@ def test_server_is_an_alias_of_serve():
 
 
 def test_local_queue_replaces_redis(tmp_path, monkeypatch):
-    for name in ("OSINTTOYS_QUEUE_DIR", "CELERY_BROKER_URL", "CELERY_RESULT_BACKEND"):
+    for name in (
+        "OSINTTOYS_QUEUE_DIR",
+        "CELERY_BROKER_URL",
+        "CELERY_RESULT_BACKEND",
+        "OSINTTOYS_CACHE",
+        "OSINTTOYS_CACHE_DIR",
+    ):
         monkeypatch.setenv(name, "unset")  # restored after the test
     stale = tmp_path / "home" / "queue" / "messages" / "old.celery.msg"
     stale.parent.mkdir(parents=True)
@@ -157,7 +163,36 @@ def test_local_queue_replaces_redis(tmp_path, monkeypatch):
     assert os.environ["CELERY_RESULT_BACKEND"] == (queue / "results").as_uri()
     assert os.environ["OSINTTOYS_QUEUE_DIR"] == str(queue)
     assert not stale.exists()  # tasks from a previous run are dropped
-    assert all((queue / d).is_dir() for d in ("messages", "control", "results"))
+    assert all(
+        (queue / d).is_dir() for d in ("messages", "control", "results", "cache")
+    )
+    assert os.environ["OSINTTOYS_CACHE"] == "file"
+    assert queue.stat().st_mode & 0o077 == 0
+
+
+def test_processes_share_results_without_redis(tmp_path, monkeypatch):
+    """Worker processes and the API are separate: the cache has to be shared."""
+    import subprocess
+    import sys
+
+    from factories import result_cache
+
+    monkeypatch.setenv("OSINTTOYS_CACHE", "file")
+    monkeypatch.setenv("OSINTTOYS_CACHE_DIR", str(tmp_path))
+    code = (
+        "from factories import result_cache as c\n"
+        "c.mark_running('pgp', 'a@b.co')\n"
+        "c.store('github', 'JaneDoe', [{'module': 'github'}])\n"
+        "c.cooldown('src', 60)\n"
+    )
+    subprocess.run([sys.executable, "-c", code], cwd=cli.PKG_DIR, check=True)
+    assert result_cache.state("github", "janedoe") == "DONE"
+    assert result_cache.fetch("github", "janedoe") == [{"module": "github"}]
+    assert result_cache.state("pgp", "a@b.co") == "RUNNING"
+    assert result_cache.cooling("src")
+    assert result_cache.fetch("github", "nobody") is None
+    result_cache.remember("k", 1, ttl=-5)
+    assert result_cache.recall("k") is None  # expired
 
 
 def test_serve_refuses_a_busy_port(monkeypatch, capsys):

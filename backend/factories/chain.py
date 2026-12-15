@@ -106,6 +106,8 @@ USERNAME_IDENTITY = (
     "darkweb",
 )
 EMAIL_IDENTITY = ("userscanner", "emailreg", "gravatar", "pgp", "ahmia", "darkweb")
+# Modules fired for a domain; an IP address has a module of its own
+DOMAIN_IDENTITY = ("domaininfo", "crosslinked", "wayback", "pgp", "ahmia", "darkweb")
 
 EXTENDED_MODULES = (
     "maigret",
@@ -128,6 +130,8 @@ EXTENDED_MODULES = (
     "phone",
     "crypto",
     "ahmia",
+    "domaininfo",
+    "ipinfo",
 )
 
 
@@ -240,6 +244,13 @@ def next_tasks(result: Any) -> list[dict[str, str]]:
             add("phone", param)
         elif kind == "wallet":
             add("crypto", param)
+        elif kind == "ip":
+            add("ipinfo", param)
+        elif kind == "domain":
+            from factories.netkit import host_of
+
+            for target in DOMAIN_IDENTITY:
+                add(target, host_of(param))
         else:
             for target in USERNAME_IDENTITY:
                 add(target, param)
@@ -287,6 +298,11 @@ def next_tasks(result: Any) -> list[dict[str, str]]:
                     add(site, param)
     if module == "userscanner" and is_email(param):
         add("crossref", param)
+    if module in ("domaininfo", "ipinfo"):
+        from factories import pivots
+
+        if pivots.depth_of(param) == 0:  # the case itself, not a lead of one
+            add("crossref", param)
 
     return tasks
 

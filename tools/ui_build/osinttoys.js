@@ -54,21 +54,65 @@
   var PHONE = /^\+?[\d\s().\-]{7,20}$/;
   var WALLET = /^(0x[a-fA-F0-9]{40}|(bc1|ltc1)[a-z0-9]{20,90}|T[1-9A-HJ-NP-Za-km-z]{33}|[13LMD][1-9A-HJ-NP-Za-km-z]{25,34}|[48][1-9A-HJ-NP-Za-km-z]{94})$/;
 
+  // Real endings only: "acme.com" is a domain, "john.doe" a handle. Same list
+  // as backend/factories/netkit.py (two letters = country code).
+  var TLDS = {};
+  (
+    "academy accountant aero agency amazon amsterdam app apple arpa art asia attorney auto band bank bar " +
+    "beauty beer berlin best bike bio biz blog build builders buzz cafe capital car care careers cars " +
+    "cash cat center chat church city click clinic cloud club codes coffee college com community company " +
+    "computer computers construction consulting cool coop courses credit cyou deals dental design dev " +
+    "diamonds digital directory discount doctor domains earth edu email energy engineering enterprises " +
+    "equipment estate exchange expert fashion film finance financial fitness flights foo food football " +
+    "foundation fun fund game games gift gifts global gmbh gold golf google gov green group guru health " +
+    "healthcare help holdings holiday homes hospital host hosting hotel hotels house icu inc industries " +
+    "info institute insurance int international investments ist istanbul jewelry jobs kitchen land law " +
+    "lawyer legal life limited link live llc llp loan loans lol london ltd luxury management market " +
+    "marketing markets media microsoft mil mobi money monster moscow mov museum music name net network " +
+    "news ngo ninja nyc one ong onion online org organic page paris partners parts pharmacy photo " +
+    "photography photos pizza play post press pro properties pub recipes repair report restaurant review " +
+    "reviews rocks run sale school science security services shop site social software solar solutions " +
+    "space sport store studio style supply support systems tax taxi team tech technology tel today tokyo " +
+    "tools top tours trading training travel university vacations vegas ventures video vip website wiki " +
+    "win wine work works world xyz yoga zip zone "
+  ).trim().split(" ").forEach(function (t) { TLDS[t] = 1; });
+  var DOMAIN = /^(?=.{4,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+([a-z]{2,24}|xn--[a-z0-9-]{2,59})$/;
+  var IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+
+  function isIp(v) {
+    if (IPV4.test(v)) return true;
+    if (!/^[0-9a-f:.]+$/i.test(v) || v.split(":").length < 3) return false;
+    try { return !!new URL("http://[" + v + "]/"); } catch (e) { return false; }
+  }
+  // "https://Acme.com/" -> "acme.com"; a link to a page is left alone
+  function hostOf(v) {
+    var m = /^https?:\/\/([^\/?#:]+)(?::\d+)?\/?$/i.exec(v);
+    return m ? m[1].toLowerCase() : v;
+  }
+  function isDomain(v) {
+    var m = DOMAIN.exec(hostOf(v).toLowerCase());
+    return !!m && (m[1].length === 2 || m[1].indexOf("xn--") === 0 || TLDS[m[1]] === 1);
+  }
+
   // Identity modules for a username / handle (same set as backend chain.py)
   var USERNAME_MODULES = [
     "maigret", "userscanner", "darksherlock", "whatsmyname", "telegram",
     "steam", "bluesky", "hackernews", "stackexchange", "kick", "snapchat",
     "instagram", "wayback", "pgp", "ahmia", "darkweb",
   ];
+  var DOMAIN_MODULES = ["domaininfo", "crosslinked", "wayback", "pgp", "ahmia", "darkweb"];
   var EMAIL_MODULES = ["userscanner", "emailreg", "gravatar", "pgp", "ahmia", "darkweb"];
 
   function kind(value) {
     var v = String(value || "").trim();
     if (!v) return "empty";
+    if (v.charAt(0) === "@") return "username"; // "@john.me" is a handle
     if (EMAIL.test(v)) return "email";
+    if (isIp(v)) return "ip"; // before phones: both are digits and dots
     if (WALLET.test(v)) return "wallet";
     var digits = v.replace(/[\s().\-]/g, "");
     if ((v.charAt(0) === "+" && PHONE.test(v) && digits.length >= 9) || /^0?\d{10,14}$/.test(digits)) return "phone";
+    if (isDomain(v)) return "domain";
     return "username";
   }
 
@@ -118,7 +162,12 @@
   function splitTerms(term) {
     return String(term || "")
       .split(/[,;\n]+/)
-      .map(function (t) { return t.trim().replace(/^@(?=[^@]+$)/, ""); })
+      .map(function (t) {
+        t = t.trim();
+        // the @ stays only where it tells a handle from a domain (@john.me)
+        if (/^@[^@]+$/.test(t) && !isDomain(t.slice(1))) t = t.slice(1);
+        return isDomain(t) ? hostOf(t).toLowerCase() : t;
+      })
       .filter(Boolean);
   }
 
@@ -146,7 +195,10 @@
     extras = [];
     splitTerms(term).forEach(function (t) {
       var k = kind(t);
-      if (k === "email" && !f.email) f.email = t;
+      // domains and addresses have modules of their own: the stock username
+      // sweep must not see them
+      if (k === "domain" || k === "ip" || t.charAt(0) === "@") extras.push(t);
+      else if (k === "email" && !f.email) f.email = t;
       else if (k !== "email" && !f.username) f.username = t;
       else extras.push(t);
     });
@@ -157,8 +209,10 @@
     var k = kind(value);
     if (k === "phone") run("phone", value, "User", 100);
     else if (k === "wallet") run("crypto", value, "User", 100);
+    else if (k === "ip") run("ipinfo", value, "User", 100);
+    else if (k === "domain") DOMAIN_MODULES.forEach(function (m) { run(m, value, "User", 100); });
     else if (k === "email") ["holehe", "emailrep"].concat(EMAIL_MODULES).forEach(function (m) { run(m, value, "User", 100); });
-    else ["github", "search"].concat(USERNAME_MODULES).forEach(function (m) { run(m, value, "User", 100); });
+    else ["github", "search"].concat(USERNAME_MODULES).forEach(function (m) { run(m, value.replace(/^@/, ""), "User", 100); });
   }
 
   function extend(store, e, gate, fresh) {
@@ -184,7 +238,7 @@
         var u = String(e.username).trim();
         var k = kind(u);
         if (k === "phone") run("phone", u, "User", 100);
-        else if (k === "wallet") run("crypto", u, "User", 100);
+        else if (k === "wallet" || k === "ip" || k === "domain") runFor(run, k === "domain" ? hostOf(u).toLowerCase() : u);
         else if (k === "email") EMAIL_MODULES.forEach(function (m) { run(m, u, "User", 100); });
         else ["github"].concat(USERNAME_MODULES).forEach(function (m) { run(m, u.replace(/^@/, ""), "User", 100); });
       }
@@ -221,7 +275,7 @@
     whatsmyname: "WhatsMyName", telegram: "Telegram", steam: "Steam",
     bluesky: "Bluesky", hackernews: "Hacker News", stackexchange: "Stack Exchange",
     kick: "Kick", snapchat: "Snapchat", wayback: "Wayback Machine", pgp: "PGP keys",
-    ahmia: "Ahmia (.onion)", darkweb: "Dark web", gravatar: "Gravatar", emailreg: "E-mail registrations", domaininfo: "Domain",
+    ahmia: "Ahmia (.onion)", darkweb: "Dark web", gravatar: "Gravatar", emailreg: "E-mail registrations", domaininfo: "Domain", ipinfo: "IP address",
     phone: "Phone", crypto: "Crypto wallet", crossref: "Cross-analysis",
     gitsniff: "GitSniff", crosslinked: "CrossLinked", gitlab: "GitLab",
     // stock modules (names used by the graph)
@@ -238,7 +292,7 @@
     hackernews: "fab fa-hacker-news", stackexchange: "fab fa-stack-exchange",
     kick: "fas fa-video", snapchat: "fab fa-snapchat", wayback: "fas fa-clock-rotate-left",
     pgp: "fas fa-key", ahmia: "fas fa-mask", darkweb: "fas fa-spider",
-    gravatar: "fas fa-circle-user", emailreg: "fas fa-envelope-open-text", domaininfo: "fas fa-globe", phone: "fas fa-phone", crypto: "fas fa-wallet",
+    gravatar: "fas fa-circle-user", emailreg: "fas fa-envelope-open-text", domaininfo: "fas fa-globe", ipinfo: "fas fa-server", phone: "fas fa-phone", crypto: "fas fa-wallet",
     crossref: "fas fa-diagram-project", gitsniff: "fab fa-git-alt",
     crosslinked: "fab fa-linkedin", gitlab: "fab fa-gitlab",
   };
@@ -460,6 +514,7 @@
       box.id = "ot-feed";
       shell.appendChild(box);
     }
+    shell.classList.toggle("ot-has-feed", order.length > 0);
     if (!order.length && !edges.length) { box.innerHTML = ""; box.hidden = true; return; }
     box.hidden = false;
     // Cards only for modules that found something; the rest collapse into
@@ -703,6 +758,7 @@
   var KIND = {
     email: ["E-mail", "fa-at"], username: ["Username", "fa-user"],
     phone: ["Phone", "fa-phone"], wallet: ["Wallet", "fa-wallet"],
+    domain: ["Domain", "fa-globe"], ip: ["IP address", "fa-server"],
   };
   var homeEl = null, homeInfo = { about: null, keys: null }, homeFetched = false;
 
@@ -756,11 +812,11 @@
         '<div class="ot-hero-main">' +
           '<p class="ot-eyebrow">New investigation</p>' +
           '<h1 class="ot-hero-t">Start with one selector.<br><span class="ot-brush">Follow every lead.</span></h1>' +
-          '<p class="ot-hero-s">An e-mail, a username, a phone number or a crypto wallet. Give several, separated by commas, and they are investigated as one case.</p>' +
+          '<p class="ot-hero-s">An e-mail, a username, a phone number, a domain, an IP address or a crypto wallet. Give several, separated by commas, and they are investigated as one case.</p>' +
           '<form class="ot-q" id="ot-q" role="search" autocomplete="off">' +
             '<label class="ot-sr" for="ot-q-in">Selectors to investigate</label>' +
             '<i class="fas fa-magnifying-glass" aria-hidden="true"></i>' +
-            '<input id="ot-q-in" type="text" spellcheck="false" autocapitalize="off" placeholder="name@example.com, handle, +90 5xx, 0x…">' +
+            '<input id="ot-q-in" type="text" spellcheck="false" autocapitalize="off" placeholder="name@example.com, handle, acme.com, 8.8.8.8, +90 5xx">' +
             '<span class="ot-q-kind" id="ot-q-kind" aria-live="polite"></span>' +
             '<button type="submit" class="ot-btn ot-btn-go">Investigate<i class="fas fa-arrow-right" aria-hidden="true"></i></button>' +
           '</form>' +
@@ -1165,9 +1221,9 @@
     ["Usernames", "fa-user-astronaut", ["maigret", "userscanner", "sherlock", "whatsmyname", "darksherlock", "socialscan", "usersearch"]],
     ["E-mail", "fa-envelope-open-text", ["holehe", "emailreg", "emailrep", "gravatar", "pgp", "leaks", "leaklookup", "hudsonrock", "peopledatalabs"]],
     ["Platforms", "fa-share-nodes", ["github", "gitlab", "twitter", "instagram", "linkedin", "tiktok", "reddit", "keybase", "mastodon", "youtube", "twitch", "spotify", "telegram", "steam", "bluesky", "hackernews", "stackexchange", "kick", "snapchat", "venmo"]],
-    ["Code and companies", "fa-code-branch", ["gitsniff", "crosslinked", "domaininfo"]],
+    ["Domains and companies", "fa-globe", ["domaininfo", "ipinfo", "crosslinked", "gitsniff"]],
     ["Phone and wallets", "fa-mobile-screen", ["phone", "crypto"]],
-    ["Web and dark web", "fa-globe", ["search", "dorks", "wayback", "ahmia", "darkweb"]],
+    ["Web and dark web", "fa-spider", ["search", "dorks", "wayback", "ahmia", "darkweb"]],
     ["Analysis", "fa-diagram-project", ["crossref"]],
   ];
   var TOOLS = [
@@ -1203,8 +1259,15 @@
     var h = '<div class="ot-about-in">' +
       '<header class="ot-ab-head"><img src="assets/images/logo.png" alt="OSINTToys" height="96">' +
       '<div><p class="ot-ab-tag">#OSINTforGood</p><p>Identity investigation and OSINT correlation</p>' +
-      '<p class="ot-ab-ver">Version ' + esc(d.version || "") + " \u00b7 " + Object.keys(have).length + " modules</p></div></header>" +
-      '<section class="ot-ab-card"><h2>What it does</h2><p>Give it an e-mail address, a username, a phone number or a wallet. ' +
+      '<p class="ot-ab-ver">' + Object.keys(have).length + " modules</p></div></header>" +
+      '<section class="ot-ab-card ot-ab-org"><img src="assets/images/osint-community.png" alt="OSINT Community" height="56">' +
+      "<div><h2>OSINT Community</h2><p>OSINTToys is an OSINT Community project: an open tool for people who investigate with public information " +
+      "and use it for good. Follow the community for news, and send ideas or problems through GitHub.</p></div>" +
+      '<p class="ot-ab-links">' +
+      '<a href="https://www.linkedin.com/company/osintcommunity" target="_blank" rel="noopener noreferrer"><i class="fab fa-linkedin" aria-hidden="true"></i>LinkedIn</a>' +
+      '<a href="https://osint.community/" target="_blank" rel="noopener noreferrer"><i class="fas fa-globe" aria-hidden="true"></i>osint.community</a>' +
+      '<a href="https://github.com/osintcommunity" target="_blank" rel="noopener noreferrer"><i class="fab fa-github" aria-hidden="true"></i>GitHub</a></p></section>' +
+      '<section class="ot-ab-card"><h2>What it does</h2><p>Give it an e-mail address, a username, a phone number, a domain, an IP address or a wallet. ' +
       "OSINTToys checks them across public sources, follows the leads it finds (a commit e-mail, a linked account, a phone in a bio) " +
       "up to two steps deep, and correlates everything into one identity: accounts with a confidence grade, names, places, a timeline, " +
       "a relationship graph and a report you can export.</p></section>" +

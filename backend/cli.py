@@ -41,7 +41,11 @@ def _home() -> Path:
 
 OSINTTOYS_HOME = _home()
 
-from factories.chain import EMAIL_IDENTITY, USERNAME_IDENTITY  # noqa: E402
+from factories.chain import (  # noqa: E402
+    DOMAIN_IDENTITY,
+    EMAIL_IDENTITY,
+    USERNAME_IDENTITY,
+)
 
 # Modules that work without API keys / cookies — the CLI default set,
 # per selector type (detected automatically).
@@ -52,12 +56,14 @@ START = {
     "email": EMAIL_START,
     "phone": ["phone"],
     "wallet": ["crypto"],
-    "domain": ["crosslinked", "wayback", "pgp"],
+    "domain": [*DOMAIN_IDENTITY],
+    "ip": ["ipinfo"],
 }
 KEYLESS = set(
     USERNAME_START
     + EMAIL_START
     + ["gitsniff", "crosslinked", "reddit", "mastodon", "phone", "crypto", "gravatar"]
+    + ["domaininfo", "ipinfo"]
 )
 
 
@@ -170,8 +176,9 @@ def cmd_scan(args) -> int:
             file=sys.stderr,
         )
         return 2
-    from factories import pivots
+    from factories import netkit, pivots
 
+    targets = [netkit.host_of(t) if netkit.is_domain(t) else t for t in targets]
     for t in targets:
         pivots.mark_root(t)
 
@@ -382,6 +389,13 @@ def _print_crossref(con, crossrefs: dict) -> None:
                 con,
                 f"[bold red]exposure[/]     {row['source']}: {', '.join(row['selectors'])}",
             )
+        for item in rep.get("infrastructure") or []:
+            _say(con, f"[bold cyan]{escape(item['name'])}[/]")
+            for note in item["notes"]:
+                color = {"high": "red", "medium": "yellow"}.get(note["level"], "dim")
+                _say(con, f"  [{color}]{note['level']:<7}[/] {escape(note['text'])}")
+            for label, value in item["facts"]:
+                _say(con, f"  [bold]{label:<24}[/] {escape(value)}")
         for emp in rep["org_matches"]:
             _say(
                 con,
@@ -427,11 +441,15 @@ def _use_local_queue() -> None:
     """Point Celery at a folder queue under ``$OSINTTOYS_HOME/queue`` (no Redis)."""
     queue = OSINTTOYS_HOME / "queue"
     shutil.rmtree(queue, ignore_errors=True)  # tasks from a previous run are dead
-    for sub in ("messages", "control", "results"):
-        (queue / sub).mkdir(parents=True)
+    queue.mkdir(parents=True, mode=0o700)  # holds results: owner only
+    for sub in ("messages", "control", "results", "cache"):
+        (queue / sub).mkdir()
     os.environ["OSINTTOYS_QUEUE_DIR"] = str(queue)
     os.environ["CELERY_BROKER_URL"] = "filesystem://"
     os.environ["CELERY_RESULT_BACKEND"] = (queue / "results").as_uri()
+    # cross-analysis and exports read what the other worker processes found
+    os.environ["OSINTTOYS_CACHE"] = "file"
+    os.environ["OSINTTOYS_CACHE_DIR"] = str(queue / "cache")
 
 
 def cmd_serve(args) -> int:
@@ -669,7 +687,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument(
         "target",
         nargs="*",
-        help="username, e-mail, +phone, crypto wallet or domain (type is auto-detected)",
+        help="username, e-mail, +phone, crypto wallet, domain or IP (type is auto-detected)",
     )
     s.add_argument("-e", "--email")
     s.add_argument("-u", "--username")

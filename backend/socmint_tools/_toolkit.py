@@ -128,7 +128,8 @@ def find_socials(text: str) -> list[dict]:
     out, seen = [], set()
     text = text or ""
     for plat, pat in SOCIAL_PATTERNS:
-        for m in re.finditer(pat, text, re.I):
+        # whole host names only: "netflix.com/files" is not "x.com/files"
+        for m in re.finditer(r"(?<![\w-])" + pat, text, re.I):
             if plat == "mastodon":
                 inst, user = m.group(1).lower(), m.group(2)
                 if inst.endswith(("twitter.com", "x.com", "instagram.com", "tiktok.com", "youtube.com", "medium.com", "threads.net")):

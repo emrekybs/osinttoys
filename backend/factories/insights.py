@@ -89,6 +89,37 @@ def places(collected: dict[tuple[str, str], list]) -> list[dict]:
     return out
 
 
+def infrastructure(collected: dict[tuple[str, str], list]) -> list[dict]:
+    """Domains and addresses looked at, ready to print: domains first."""
+    out = []
+    for module in ("domaininfo", "ipinfo"):
+        for (mod, param), result in sorted(collected.items()):
+            raw = _section(result, "raw")
+            if mod != module or not isinstance(raw, dict) or "facts" not in raw:
+                continue
+            svc = raw.get("services") or {}
+            out.append(
+                {
+                    "kind": "domain" if module == "domaininfo" else "ip",
+                    "name": raw.get("domain") or raw.get("ip") or param,
+                    "facts": [[str(k), str(v)] for k, v in raw["facts"]],
+                    "notes": raw.get("notes") or [],
+                    "subdomains": (raw.get("certificates") or {}).get("subdomains")
+                    or [],
+                    "addresses": [
+                        ip
+                        for k in ("a", "aaaa")
+                        for ip in (raw.get("dns") or {}).get(k) or []
+                    ],
+                    "hosted": raw.get("hosted") or [],
+                    "ports": svc.get("ports") or [],
+                    "vulns": svc.get("vulns") or [],
+                    "breaches": raw.get("service_breaches") or [],
+                }
+            )
+    return out
+
+
 _DATE_FORMATS = (
     "%Y/%m/%d %H:%M:%S",
     "%Y-%m-%d %H:%M:%S",

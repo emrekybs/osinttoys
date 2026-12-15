@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import re
 
+from factories import netkit
 from factories.links import is_site_page
 from factories.output_builder import site_icon
 
@@ -227,8 +228,14 @@ def find_phones(text: str) -> list[str]:
 
 
 def selector_type(value: str) -> str:
-    """email | phone | wallet | domain | username"""
+    """email | ip | phone | wallet | domain | username
+
+    A leading ``@`` always means a username (``@john.me``)."""
     v = (value or "").strip()
+    if v.startswith("@"):
+        return "username"
+    if netkit.is_ip(v):  # before phones: both are digits and dots
+        return "ip"
     if EMAIL_RE.match(v):
         return "email"
     if wallet_chain(v):
@@ -241,7 +248,7 @@ def selector_type(value: str) -> str:
 
         if normalize_phone(digits, os.environ.get("OSINTTOYS_PHONE_REGION", "TR")):
             return "phone"
-    if re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", v.lower()):
+    if netkit.is_domain(v):
         return "domain"
     return "username"
 

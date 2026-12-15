@@ -181,7 +181,7 @@ SIDEBAR = (
     '{title:"API keys",icon:"fa-key",link:"/apikeys"},'
     '{title:"About",icon:"fa-circle-info",link:"/about"}]'
 )
-QUICK_PLACEHOLDER = '"placeholder","E-mail, username, phone or wallet"'
+QUICK_PLACEHOLDER = '"placeholder","E-mail, username, phone, domain, IP or wallet"'
 QUICK_HINT = 'k(7,"Press Enter to search \\xB7 separate several with commas")'
 FOOTER = '"Powered by"'  # the OSINT Community logo follows it (osinttoys.css)
 
@@ -257,7 +257,7 @@ JS_PATCHES = [
     (
         "empty page hint",
         "To collect information it is necessary to enter an e-mail address in the search window that can be activated from the magnifying glass present in the button above, below or from the magnifying glass located in the upper right corner.",
-        "Start a search from the dashboard, the buttons here or the search box at the top right (press /). An e-mail, a username, a phone number or a wallet: several at once, separated by commas.",
+        "Start a search from the dashboard, the buttons here or the search box at the top right (press /). An e-mail, a username, a phone number, a domain, an IP address or a wallet: several at once, separated by commas.",
     ),
     ("logo alt text", '"iKy Logo"', '"OSINTToys"'),
     # /result long-polls for OSINTTOYS_RESULT_WAIT (5s) then the UI polls /state

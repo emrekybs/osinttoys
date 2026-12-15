@@ -9,6 +9,8 @@ Backends
 * **redis** (default when the Celery broker is Redis): shared between the
   API process and every Celery worker.  Entries expire after
   ``OSINTTOYS_CACHE_TTL`` seconds (default 3600).
+* **file** (``osinttoys serve`` without Redis): one small file per entry in
+  ``OSINTTOYS_CACHE_DIR``, shared by the API and every worker process.
 * **memory**: in-process dict.  Used by the ``osinttoys scan`` CLI (no Redis
   needed) and as an automatic fallback when Redis is unreachable.
 
@@ -19,8 +21,10 @@ errors so a cache problem can never break a module.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
+import tempfile
 import threading
 import time
 from typing import Any
@@ -90,7 +94,41 @@ def _mem_get(key: str) -> Any:
         return value
 
 
+def _file(key: str) -> str | None:
+    """Path of *key* in the shared folder, ``None`` for the other backends."""
+    folder = os.environ.get("OSINTTOYS_CACHE_DIR")
+    if _backend() != "file" or not folder:
+        return None
+    return os.path.join(folder, hashlib.sha256(key.encode()).hexdigest() + ".json")
+
+
+def _file_set(path: str, value: Any, ttl: int | None = None) -> None:
+    # written aside, then renamed: a reader never sees half an entry
+    fd, part = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".part")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump([time.time() + (ttl or _TTL), value], fh, default=str)
+        os.replace(part, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(part)
+        raise
+
+
+def _file_get(path: str) -> Any:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            expires, value = json.load(fh)
+    except FileNotFoundError:
+        return None
+    return value if expires >= time.time() else None
+
+
 def _set(key: str, value: Any, ttl: int | None = None) -> None:
+    path = _file(key)
+    if path:
+        _file_set(path, value, ttl)
+        return
     client = _redis()
     if client is not None:
         try:
@@ -102,6 +140,9 @@ def _set(key: str, value: Any, ttl: int | None = None) -> None:
 
 
 def _get(key: str) -> Any:
+    path = _file(key)
+    if path:
+        return _file_get(path)
     client = _redis()
     if client is not None:
         try:
@@ -159,21 +200,30 @@ def clear_memory() -> None:
 # lookups (any worker) go straight to the next method for a while.
 # ---------------------------------------------------------------------------
 def cooldown(source: str, seconds: int) -> None:
-    _set(f"{_PREFIX}cooldown:{source}", time.time() + seconds, ttl=max(1, int(seconds)))
+    with contextlib.suppress(OSError):
+        _set(
+            f"{_PREFIX}cooldown:{source}",
+            time.time() + seconds,
+            ttl=max(1, int(seconds)),
+        )
 
 
 def cooling(source: str) -> bool:
-    until = _get(f"{_PREFIX}cooldown:{source}")
     try:
+        until = _get(f"{_PREFIX}cooldown:{source}")
         return bool(until) and float(until) > time.time()
-    except (TypeError, ValueError):
+    except (OSError, TypeError, ValueError):
         return False
 
 
 def remember(key: str, value: Any, ttl: int = 6 * 3600) -> None:
     """Small shared key/value (Redis or memory) for cross-task state."""
-    _set(f"{_PREFIX}kv:{key}", value, ttl=ttl)
+    with contextlib.suppress(OSError):
+        _set(f"{_PREFIX}kv:{key}", value, ttl=ttl)
 
 
 def recall(key: str) -> Any:
-    return _get(f"{_PREFIX}kv:{key}")
+    try:
+        return _get(f"{_PREFIX}kv:{key}")
+    except (OSError, ValueError):
+        return None

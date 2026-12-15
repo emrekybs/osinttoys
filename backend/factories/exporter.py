@@ -21,7 +21,7 @@ import uuid
 from datetime import UTC, datetime
 from xml.sax.saxutils import escape as _xml_escape
 
-from factories import exposure
+from factories import exposure, netkit
 
 FORMATS = {
     "json": ("application/json", "json"),
@@ -142,12 +142,27 @@ def _findings(case: dict) -> list[str]:
     strong, weak, signups = _split_accounts(rep)
     facts = rep.get("exposure_summary") or {}
     out = []
-    name = _name(rep)
+    target = str(case.get("target", "")).lower()
+    for item in _network(case):
+        if item["name"] == target:
+            fact = dict(item["facts"])
+            if item["kind"] == "domain":
+                who = fact.get("Registrant") or "an undisclosed owner"
+                since = f" since {fact['Registered']}" if "Registered" in fact else ""
+                out.append(f"{item['name']} is registered to {who}{since}.")
+            else:
+                where = fact.get("Location (approximate)")
+                out.append(
+                    f"{item['name']} belongs to {fact.get('Provider', 'an unknown network')}"
+                    + (f", located around {where}." if where else ".")
+                )
+            out += [n["text"] + "." for n in item["notes"]]
+    name = None if _is_network_case(case) else _name(rep)
     if name:
         out.append(
             f"Most reported name: {name['value']} ({', '.join(name['sources'])})."
         )
-    if strong or weak:
+    if strong or (weak and not _is_network_case(case)):
         out.append(
             f"{_plural(len(strong), 'account')} backed by more than one source or by the "
             f"platform itself, {len(weak)} seen by a single source."
@@ -182,6 +197,58 @@ def _findings(case: dict) -> list[str]:
     return out
 
 
+def _network(case: dict) -> list[dict]:
+    return (case.get("report") or {}).get("infrastructure") or []
+
+
+def _is_network_case(case: dict) -> bool:
+    """The target is a domain or an address, not a person."""
+    target = str(case.get("target", ""))
+    return netkit.is_domain(target) or netkit.is_ip(target)
+
+
+def _figures(case: dict) -> list[tuple[int, str, bool]]:
+    """Headline numbers ``(n, label, is it bad)`` for this kind of target."""
+    rep = case.get("report") or {}
+    facts = rep.get("exposure_summary") or {}
+    if _is_network_case(case):
+        net = _network(case)
+        ports = {(i["name"], p) for i in net for p in i["ports"]}
+        return [
+            (len({s for i in net for s in i["subdomains"]}), "subdomains", False),
+            (
+                len(
+                    {a for i in net for a in i["addresses"]}
+                    | {i["name"] for i in net if i["kind"] == "ip"}
+                ),
+                "IP addresses",
+                False,
+            ),
+            (len(ports), "open ports", False),
+            (len({v for i in net for v in i["vulns"]}), "known CVEs", True),
+            (len(rep.get("employees") or []), "people", False),
+            (sum(len(i["breaches"]) for i in net), "service breaches", True),
+        ]
+    strong, weak, signups = _split_accounts(rep)
+    return [
+        (len(strong) + len(weak), "accounts", False),
+        (sum(a["confidence"] == "confirmed" for a in strong), "confirmed", False),
+        (len(signups), "registrations", False),
+        (facts.get("breaches", 0), "data breaches", True),
+        (facts.get("infected_computers", 0), "infections", True),
+        (len(case.get("places") or []), "places", False),
+    ]
+
+
+def _breach_years(rep: dict) -> list[tuple[str, int]]:
+    """Breaches per year without gaps; [] when a chart would say nothing."""
+    years = [b["date"][:4] for b in rep.get("breaches") or []]
+    years = [int(y) for y in years if y.isdigit()]
+    if len(years) < 5 or len(set(years)) < 3:
+        return []
+    return [(str(y), years.count(y)) for y in range(min(years), max(years) + 1)]
+
+
 _CONFIDENCE = (
     "Confirmed: three or more independent sources, or the platform's own data. "
     "Likely: two sources, or the same profile picture. Candidate: one source only. "
@@ -197,6 +264,10 @@ def build_case(
     from modules.crossref.crossref_tasks import correlate
 
     report = report or correlate(target, collected)
+    if "infrastructure" not in report:
+        from factories import insights
+
+        report = {**report, "infrastructure": insights.infrastructure(collected)}
     if "breaches" not in report:  # correlated by an older version
         found, infected = exposure.breaches(collected), exposure.stealers(collected)
         report = {
@@ -297,6 +368,28 @@ def to_csv(case: dict) -> bytes:
     for key, rows in rep.get("identity", {}).items():
         for r in rows:
             row(key, r["value"], "", "", r["score"], ";".join(r["sources"]), "", "", "")
+    for i in _network(case):
+        module = "domaininfo" if i["kind"] == "domain" else "ipinfo"
+        for note in i["notes"]:
+            row(
+                f"{i['kind']} note", i["name"], "", "", "", module, "", "", note["text"]
+            )
+        for label, value in i["facts"]:
+            row(i["kind"], i["name"], label, "", "", module, "", "", value)
+        for s in i["subdomains"]:
+            row("subdomain", s, i["name"], "", "", module, "", "", "")
+    for p in rep.get("employees") or []:
+        row(
+            "person",
+            p["title"],
+            "LinkedIn",
+            "",
+            "",
+            "crosslinked",
+            p["url"],
+            "",
+            p["subtitle"],
+        )
     for r in rep.get("recovery") or []:
         row(
             f"recovery {r['kind']}",
@@ -362,6 +455,17 @@ def _graph(case: dict) -> tuple[list[dict], list[tuple[str, str, str]]]:
                 continue
             nid = node(f"{key}:{row['value']}", row["value"], key, score=row["score"])
             edges.append(("target", nid, f"has_{key}"))
+    for i in _network(case):
+        own = i["name"] == str(case["target"]).lower()
+        nid = (
+            "target" if own else node(f"{i['kind']}:{i['name']}", i["name"], i["kind"])
+        )
+        if not own:
+            edges.append(("target", nid, f"has_{i['kind']}"))
+        for a in i["addresses"]:
+            edges.append((nid, node(f"ip:{a}", a, "ip"), "resolves_to"))
+        for s in i["subdomains"]:
+            edges.append((nid, node(f"host:{s}", s, "subdomain"), "has_subdomain"))
     for match in rep.get("avatar_matches", []):
         ids = [f"acc:{p}:{h}" for p, h in match["accounts"]]
         for a, b in itertools.pairwise(ids):
@@ -419,7 +523,7 @@ def to_stix(case: dict) -> bytes:
             "id": target_id,
             **common,
             "name": name["value"] if name and name["score"] >= 2 else case["target"],
-            "identity_class": "individual",
+            "identity_class": "unknown" if _is_network_case(case) else "individual",
             "description": f"OSINT subject investigated with OSINTToys (selector: {case['target']}). "
             f"Evidence SHA-256: {case['evidence_sha256']}",
             "x_osinttoys_selector": case["target"],
@@ -479,6 +583,19 @@ def to_stix(case: dict) -> bytes:
                 "value": row["value"],
             }
         )
+        observed.append(oid)
+        rel(target_id, oid)
+    names = {}
+    for i in _network(case):
+        hosts = [i["name"], *i["subdomains"], *i["addresses"]]
+        for value in hosts:
+            if netkit.is_ip(value):
+                names[value] = "ipv6-addr" if ":" in value else "ipv4-addr"
+            else:
+                names[value] = "domain-name"
+    for value, kind in names.items():
+        oid = _sid(kind, value)
+        objects.append({"type": kind, "id": oid, "spec_version": "2.1", "value": value})
         observed.append(oid)
         rel(target_id, oid)
     if observed:
@@ -544,6 +661,13 @@ td small{display:block;color:var(--dim)}a{color:var(--mid)}
 .chips a{color:inherit;text-decoration:none}.chips a:hover{text-decoration:underline}.chips li.confirmed,.chips li.likely{color:var(--ink)}
 .chips li::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;background:var(--low)}
 .chips li.confirmed::before{background:var(--ok)}.chips li.likely::before{background:var(--mid)}
+.chips.plain li::before{display:none}.facts th{width:210px;white-space:normal;vertical-align:top}
+.notes{list-style:none;margin:0 0 12px;padding:0}.notes li{margin:5px 0}.notes b{display:inline-block;min-width:62px;font-size:12.5px}
+.notes .high b{color:var(--bad)}.notes .medium b{color:var(--acc)}.notes .info b{color:var(--dim)}
+figure{margin:0 0 16px;padding:14px 16px;background:var(--panel);border:1px solid var(--line);border-radius:8px}figcaption{color:var(--dim);font-size:13px}
+.bars{display:flex;align-items:flex-end;gap:2px;height:140px;margin:6px 0 0;padding:0;list-style:none}.bars li{flex:1;max-width:48px;text-align:center}
+.bars i{display:block;width:min(24px,78%);margin:0 auto;background:var(--mid);border-radius:4px 4px 0 0}.bars li:hover i{opacity:.75}
+.bars span,.bars em{display:block;font:normal 11.5px/18px system-ui,sans-serif;color:var(--dim)}.bars em{border-top:1px solid var(--line)}
 .tag{display:inline-block;background:var(--chip);border-radius:4px;padding:1px 7px;margin:1px 3px 1px 0;font-size:12.5px}.tag.bad{font-weight:600}
 input[type=search]{width:100%;max-width:340px;margin:0 0 10px;padding:8px 12px;font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px}
 :focus-visible{outline:2px solid #f27a1a;outline-offset:2px}details summary{cursor:pointer;font-size:19px;font-weight:700;margin:36px 0 10px}
@@ -574,11 +698,34 @@ def _a(url: str, text: str = "") -> str:
     )
 
 
+_KIND = {True: "Domain and network", False: "Identity investigation"}
+_PEOPLE_NOTE = (
+    "Public LinkedIn profiles found by company name. Namesakes and former staff "
+    "can be among them: check each one."
+)
+_LEVEL = {"high": "High", "medium": "Medium", "info": "Note"}
+
+
+def _bars(years: list[tuple[str, int]]) -> str:
+    """Breaches per year: one series, so one colour and no legend."""
+    if not years:
+        return ""
+    top = max(n for _, n in years)
+    bars = "".join(
+        f"<li title='{y}: {n}'><span>{n if n == top else ''}</span>"
+        f"<i style='height:{round(96 * n / top)}px'></i><em>{y[2:] if len(years) > 12 else y}</em></li>"
+        for y, n in years
+    )
+    return (
+        f"<figure><figcaption>Breaches per year, {years[0][0]} to {years[-1][0]}</figcaption>"
+        f"<ol class='bars'>{bars}</ol></figure>"
+    )
+
+
 def to_html(case: dict) -> bytes:
     """One self-contained page: no external files, readable offline, printable."""
     rep = case["report"]
     strong, weak, signups = _split_accounts(rep)
-    facts = rep.get("exposure_summary") or {}
     name = _name(rep)
     sections: list[tuple[str, str, int, str]] = []  # id, title, count, body
 
@@ -616,6 +763,49 @@ def to_html(case: dict) -> bytes:
             )
             + "</ul>"
         )
+
+    years = _breach_years(rep)
+    for i in _network(case):
+        notes = "".join(
+            f"<li class='{n['level']}'><b>{_LEVEL[n['level']]}</b> {_e(n['text'])}</li>"
+            for n in i["notes"]
+        )
+        rows = [f"<th scope='row'>{_e(k)}</th><td>{_e(v)}</td>" for k, v in i["facts"]]
+        rows += [
+            f"<th scope='row'>Breached: {_e(b['name'])}</th><td>{_e(_date(b['date']))} · "
+            f"{b['records']:,} records · {_e(', '.join(b['data']))}</td>"
+            for b in i["breaches"]
+        ]
+        add(
+            "net-" + re.sub(r"[^a-z0-9]+", "-", i["name"]),
+            _e(i["name"]),
+            rows,
+            (f"<ul class='notes'>{notes}</ul>" if notes else "")
+            + f"<div class='wrap'><table class='facts'><tbody>{''.join(f'<tr>{r}</tr>' for r in rows)}</tbody></table></div>",
+        )
+        for label, hosts, word in (
+            ("subdomains", i["subdomains"], "Subdomains of"),
+            ("hosted", i["hosted"], "Sites on"),
+        ):
+            add(
+                label + "-" + re.sub(r"[^a-z0-9]+", "-", i["name"]),
+                f"{word} {_e(i['name'])}",
+                hosts,
+                "<ul class='chips plain'>"
+                + "".join(f"<li data-row>{_e(h)}</li>" for h in hosts)
+                + "</ul>",
+            )
+    rows = [
+        f"<td>{_e(p['title'])}</td><td>{_e(p['subtitle'])}</td><td>{_a(p['url'])}</td>"
+        for p in rep.get("employees") or []
+    ]
+    add(
+        "people",
+        "People",
+        rows,
+        table(["Name", "Position", "Link"], rows),
+        _PEOPLE_NOTE,
+    )
 
     rows = []
     for a in strong:
@@ -720,7 +910,8 @@ def to_html(case: dict) -> bytes:
         "breaches",
         "Data breaches",
         rows,
-        table(
+        _bars(years)
+        + table(
             ["Breach", "Date", "Records", "Exposed data"] + ["Selector"] * many, rows
         ),
         "Newest first. Red marks data that opens accounts or allows impersonation.",
@@ -795,16 +986,8 @@ def to_html(case: dict) -> bytes:
     def alarm(n):
         return ' class="bad"' if n else ""
 
-    confirmed = sum(a["confidence"] == "confirmed" for a in strong)
-    n_breach = facts.get("breaches", 0)
-    n_stealer = facts.get("infected_computers", 0)
-    cards = (
-        card(len(strong) + len(weak), "accounts")
-        + card(confirmed, "confirmed")
-        + card(len(signups), "e-mail registrations")
-        + card(n_breach, "data breaches", alarm(n_breach))
-        + card(n_stealer, "infected computers", alarm(n_stealer))
-        + card(answered, f"of {len(checked)} checks answered")
+    cards = "".join(
+        card(n, label, alarm(bad and n)) for n, label, bad in _figures(case)
     )
     logo = _logo_path()
     mark = ""
@@ -817,12 +1000,14 @@ def to_html(case: dict) -> bytes:
         f'<section id="{i}"><h2>{t} <b>{n}</b></h2>{b}</section>'
         for i, t, n, b in sections
     )
-    who = f"Reported name: {_e(name['value'])} · " if name else ""
+    who = ""
+    if name and not _is_network_case(case):
+        who = f"Reported name: {_e(name['value'])} · "
     doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
 <title>OSINTToys case: {_e(case["target"])}</title><style>{_CSS}</style></head><body>
-<header><div class="in">{mark}<div><p class="kind">Identity investigation report</p><h1>{_e(case["target"])}</h1>
-<p>{who}Case {_e(case["evidence_sha256"][:12].upper())} · {_e(_date(case["generated"]))} UTC</p></div></div></header>
+<header><div class="in">{mark}<div><p class="kind">{_KIND[_is_network_case(case)]} report</p><h1>{_e(case["target"])}</h1>
+<p>{who}Case {_e(case["evidence_sha256"][:12].upper())} · {_e(_date(case["generated"]))} UTC · {answered} of {len(checked)} checks answered</p></div></div></header>
 <nav aria-label="Sections"><div class="in">{nav}<a href="#checked">Sources checked <b>{len(checked)}</b></a></div></nav>
 <main class="in"><div class="cards">{cards}</div>
 <ul class="sum">{"".join(f"<li>{_e(x)}</li>" for x in _findings(case))}</ul>
@@ -876,9 +1061,64 @@ def _logo_path() -> str | None:
     return None
 
 
+def _year_chart(years: list[tuple[str, int]], width: float, font: str):
+    """Breaches per year as a bar chart (one series: one colour, no legend)."""
+    from reportlab.graphics.shapes import Drawing, Line, Path, String
+    from reportlab.lib.colors import HexColor
+
+    height, base, plot = 96, 14, 58
+    d = Drawing(width, height)
+    muted = HexColor("#5f6f7b")
+    d.add(
+        String(
+            0,
+            height - 9,
+            "Breaches per year",
+            fontName=font,
+            fontSize=8,
+            fillColor=muted,
+        )
+    )
+    top = max(n for _, n in years)
+    slot = min(width / len(years), 46)
+    bar = min(slot - 2, 20)
+    d.add(Line(0, base, slot * len(years), base, strokeColor=HexColor("#d5dee5")))
+    for i, (year, n) in enumerate(years):
+        x, mid = slot * i + (slot - bar) / 2, slot * (i + 0.5)
+        h = plot * n / top
+        if n:
+            r = min(3, h / 2, bar / 2)
+            p = Path(fillColor=HexColor("#1f6fb8"), strokeColor=None)
+            p.moveTo(x, base)
+            p.lineTo(x, base + h - r)
+            p.curveTo(x, base + h, x, base + h, x + r, base + h)
+            p.lineTo(x + bar - r, base + h)
+            p.curveTo(x + bar, base + h, x + bar, base + h, x + bar, base + h - r)
+            p.lineTo(x + bar, base)
+            p.closePath()
+            d.add(p)
+        if n == top or i == len(years) - 1:  # the peak and the latest year
+            d.add(
+                String(mid, base + h + 3, str(n), fontName=font, fontSize=7.5,
+                       textAnchor="middle", fillColor=HexColor("#0f1b24"))
+            )  # fmt: skip
+        d.add(
+            String(
+                mid,
+                4,
+                year,
+                fontName=font,
+                fontSize=6.8,
+                textAnchor="middle",
+                fillColor=muted,
+            )
+        )
+    return d
+
+
 def to_pdf(case: dict) -> bytes:
-    """A4 investigation report: cover band, summary figures, accounts,
-    identity, places, activity, exposure, timeline and module status.
+    """A4 investigation report. The first page stands alone: key figures,
+    findings and linked contents; every section follows from page 2.
 
     Column widths are fixed (no auto-sizing) and long values wrap inside
     their cell, so the layout never shifts with the data."""
@@ -887,16 +1127,17 @@ def to_pdf(case: dict) -> bytes:
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
-    from reportlab.pdfgen import canvas as rl_canvas
     from reportlab.platypus import (
         CondPageBreak,
         KeepTogether,
+        PageBreak,
         Paragraph,
         SimpleDocTemplate,
         Spacer,
         Table,
         TableStyle,
     )
+    from reportlab.platypus.tableofcontents import TableOfContents
 
     fonts = _pdf_fonts()
     REG, BOLD = fonts["regular"], fonts["bold"]
@@ -905,7 +1146,8 @@ def to_pdf(case: dict) -> bytes:
     LINE = colors.HexColor("#d5dee5")
     ACCENT = colors.HexColor("#f27a1a")
     BAND = colors.HexColor("#14213d")
-    ZEBRA = colors.HexColor("#f8f5ef")
+    PALE = colors.HexColor("#f4f1ea")
+    BAD = "#b3263e"
     GRADE = {
         "confirmed": colors.HexColor("#0f8a5f"),
         "likely": colors.HexColor("#1f6fb8"),
@@ -925,31 +1167,37 @@ def to_pdf(case: dict) -> bytes:
         "h",
         parent=body,
         fontName=BOLD,
-        fontSize=7.4,
-        leading=9.4,
-        textColor=colors.white,
+        fontSize=7.8,
+        leading=10,
+        textColor=BAND,
     )
     h2 = ParagraphStyle(
         "h2",
         parent=body,
         fontName=BOLD,
-        fontSize=12.5,
-        leading=16,
-        textColor=INK,
-        spaceBefore=10,
-        spaceAfter=4,
+        fontSize=14,
+        leading=18,
+        textColor=BAND,
+        spaceBefore=14,
+        spaceAfter=3,
         keepWithNext=1,
     )
     kpi_n = ParagraphStyle(
-        "kn", parent=body, fontName=BOLD, fontSize=17, leading=20, textColor=INK
+        "kn", parent=body, fontName=BOLD, fontSize=19, leading=23, textColor=BAND
     )
-    kpi_l = ParagraphStyle("kl", parent=small, fontSize=7.2, leading=9)
+    kpi_l = ParagraphStyle("kl", parent=small, fontSize=7.6, leading=9.6)
+    finding = ParagraphStyle(
+        "f", parent=body, fontSize=9.6, leading=13.6, leftIndent=11, bulletIndent=0,
+        spaceAfter=3.5,
+    )  # fmt: skip
+    lead = ParagraphStyle(
+        "lead", parent=h2, fontSize=11.5, leading=15, spaceBefore=8, spaceAfter=5
+    )
 
     rep = case.get("report") or {}
     target = str(case.get("target", ""))
     strong, weak, signups = _split_accounts(rep)
     identity = rep.get("identity", {}) or {}
-    facts = rep.get("exposure_summary") or {}
     modules = case.get("modules", {}) or {}
     status_rows = [
         (m, p, info.get("status", ""), info.get("reason", ""))
@@ -958,7 +1206,8 @@ def to_pdf(case: dict) -> bytes:
     ]
     ok_n = sum(1 for r in status_rows if r[2] == "OK")
     case_id = str(case.get("evidence_sha256", ""))[:12].upper()
-    name = _name(rep)
+    network = _is_network_case(case)
+    name = None if network else _name(rep)
     logo = _logo_path()
 
     def P(text, style=cell):
@@ -973,14 +1222,19 @@ def to_pdf(case: dict) -> bytes:
             cell,
         )
 
-    def section(title, flow):
-        bar = Table([[""]], colWidths=[CW], rowHeights=[1.2])
-        bar.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), ACCENT)]))
+    def section(title, flow, count=None):
+        text = _e(title)
+        if count is not None:
+            text += f' <font name="{REG}" color="#5f6f7b">{count:,}</font>'
+        heading = Paragraph(text, h2)
+        heading.toc = title if count is None else f"{title} ({count:,})"
+        rule = Table([[""]], colWidths=[CW], rowHeights=[1])
+        rule.setStyle(TableStyle([("LINEABOVE", (0, 0), (-1, -1), 1, ACCENT)]))
         # heading + rule stay together; long tables split across pages
         # never leave a heading alone at the bottom of a page
         return [
-            CondPageBreak(38 * mm),
-            KeepTogether([Paragraph(_e(title), h2), bar, Spacer(1, 5)]),
+            CondPageBreak(42 * mm),
+            KeepTogether([heading, rule, Spacer(1, 4)]),
             *flow,
         ]
 
@@ -990,10 +1244,11 @@ def to_pdf(case: dict) -> bytes:
         widths = [w * mm for w in widths_mm]
         scale = CW / sum(widths)
         widths = [w * scale for w in widths]
-        data = [[Paragraph(_e(h).upper(), head) for h in headers], *rows]
+        data = [[Paragraph(_e(h), head) for h in headers], *rows]
         t = Table(data, colWidths=widths, repeatRows=1)
         style = [
-            ("BACKGROUND", (0, 0), (-1, 0), BAND),
+            ("BACKGROUND", (0, 0), (-1, 0), PALE),
+            ("LINEBELOW", (0, 0), (-1, 0), 0.7, BAND),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("TOPPADDING", (0, 0), (-1, -1), 4),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
@@ -1001,56 +1256,59 @@ def to_pdf(case: dict) -> bytes:
             ("RIGHTPADDING", (0, 0), (-1, -1), 5),
             ("LINEBELOW", (0, 1), (-1, -1), 0.4, LINE),
         ]
-        for i in range(1, len(data)):
-            if i % 2 == 0:
-                style.append(("BACKGROUND", (0, i), (-1, i), ZEBRA))
         t.setStyle(TableStyle(style))
         return [t, Spacer(1, 6)]
 
     # --- page decoration ------------------------------------------------
-    class Numbered(rl_canvas.Canvas):
-        def __init__(self, *a, **k):
-            super().__init__(*a, **k)
-            self._pages = []
+    def footer(c, doc):
+        c.setStrokeColor(LINE)
+        c.setLineWidth(0.5)
+        c.line(M, 12 * mm, W - M, 12 * mm)
+        c.setFont(REG, 7)
+        c.setFillColor(MUTED)
+        c.drawString(
+            M,
+            8.5 * mm,
+            f"Powered by OSINT Community · #OSINTforGood · Case {case_id} · Confidential",
+        )
+        c.drawRightString(W - M, 8.5 * mm, f"Page {doc.page} of {doc.total}")
 
-        def showPage(self):
-            self._pages.append(dict(self.__dict__))
-            self._startPage()
+    def inner(c, doc):
+        c.saveState()
+        c.setFillColor(BAND)
+        c.rect(0, H - 11 * mm, W, 11 * mm, stroke=0, fill=1)
+        if logo:
+            c.drawImage(logo, M, H - 9.4 * mm, 7.8 * mm, 7.8 * mm, mask="auto")
+        c.setFillColor(colors.white)
+        c.setFont(BOLD, 8.5)
+        c.drawString(M + 11 * mm, H - 6.8 * mm, "OSINTToys")
+        c.setFont(REG, 8)
+        c.setFillColor(colors.HexColor("#f9c79c"))
+        c.drawRightString(W - M, H - 6.8 * mm, target[:80])
+        footer(c, doc)
+        c.restoreState()
 
-        def save(self):
-            total = len(self._pages)
-            for state in self._pages:
-                self.__dict__.update(state)
-                self._decorate(total)
-                super().showPage()
-            super().save()
+    class Report(SimpleDocTemplate):
+        """Fills the contents, the bookmarks and "page n of N" (known after
+        the first of the two passes ``multiBuild`` always makes)."""
 
-        def _decorate(self, total):
-            n = self._pageNumber
-            self.setStrokeColor(LINE)
-            self.setLineWidth(0.5)
-            self.line(M, 12 * mm, W - M, 12 * mm)
-            self.setFont(REG, 7)
-            self.setFillColor(MUTED)
-            self.drawString(
-                M,
-                8.5 * mm,
-                f"Powered by OSINT Community · #OSINTforGood · Case {case_id} · Confidential",
-            )
-            self.drawRightString(W - M, 8.5 * mm, f"Page {n} of {total}")
-            if n > 1:
-                self.setFillColor(BAND)
-                self.rect(0, H - 11 * mm, W, 11 * mm, stroke=0, fill=1)
-                if logo:
-                    self.drawImage(
-                        logo, M, H - 9.4 * mm, 7.8 * mm, 7.8 * mm, mask="auto"
-                    )
-                self.setFillColor(colors.white)
-                self.setFont(BOLD, 8.5)
-                self.drawString(M + 11 * mm, H - 6.8 * mm, "OSINTTOYS")
-                self.setFont(REG, 8)
-                self.setFillColor(colors.HexColor("#f9c79c"))
-                self.drawRightString(W - M, H - 6.8 * mm, target[:80])
+        total = 0
+
+        def afterFlowable(self, flowable):
+            text = getattr(flowable, "toc", None)
+            if text:
+                key = f"sec-{self.seen}"
+                self.seen += 1
+                self.canv.bookmarkPage(key)
+                self.canv.addOutlineEntry(text, key, 0)
+                self.notify("TOCEntry", (0, _e(text), self.page, key))
+
+        def beforeDocument(self):
+            self.seen = 0
+
+        def _endBuild(self):
+            self.total = self.page
+            super()._endBuild()
 
     def cover(c, _doc):
         band = 62 * mm
@@ -1063,8 +1321,8 @@ def to_pdf(case: dict) -> bytes:
             c.drawImage(logo, M, H - band + 14 * mm, 34 * mm, 34 * mm, mask="auto")
         x = M + 42 * mm
         c.setFillColor(colors.HexColor("#f27a1a"))
-        c.setFont(BOLD, 9)
-        c.drawString(x, H - 18 * mm, "IDENTITY INVESTIGATION REPORT")
+        c.setFont(BOLD, 10.5)
+        c.drawString(x, H - 18 * mm, f"{_KIND[network]} report")
         c.setFillColor(colors.white)
         size, room = 22, W - M - x
         while size > 11 and c.stringWidth(target, BOLD, size) > room:
@@ -1079,7 +1337,9 @@ def to_pdf(case: dict) -> bytes:
         c.drawString(
             x,
             H - 37 * mm,
-            f"Reported name: {name['value'][:50]}"
+            "Public records, infrastructure and exposure"
+            if network
+            else f"Reported name: {name['value'][:50]}"
             if name
             else "Reported name: none found",
         )
@@ -1091,39 +1351,57 @@ def to_pdf(case: dict) -> bytes:
         c.drawString(
             x,
             H - 49 * mm,
-            f"Case {case_id}  ·  {ok_n} of {len(status_rows)} sources answered",
+            f"Case {case_id}  ·  {ok_n} of {len(status_rows)} checks answered",
         )
+        footer(c, _doc)
         c.restoreState()
 
     story: list = [Spacer(1, 52 * mm)]
 
     # --- summary figures ----------------------------------------------------
-    def kpi(n, label):
-        return [Paragraph(str(n), kpi_n), Paragraph(_e(label).upper(), kpi_l)]
+    def kpi(n, label, bad):
+        number = f'<font color="{BAD}">{n:,}</font>' if bad and n else f"{n:,}"
+        return [
+            Paragraph(number, kpi_n),
+            Paragraph(_e(label[0].upper() + label[1:]), kpi_l),
+        ]
 
-    figures = [
-        kpi(len(strong) + len(weak), "accounts"),
-        kpi(sum(a["confidence"] == "confirmed" for a in strong), "confirmed"),
-        kpi(len(signups), "registrations"),
-        kpi(facts.get("breaches", 0), "breaches"),
-        kpi(facts.get("infected_computers", 0), "infected PCs"),
-        kpi(len(case.get("places") or []), "places"),
-    ]
+    figures = [kpi(*f) for f in _figures(case)]
     kt = Table([figures], colWidths=[CW / 6] * 6)
     kt.setStyle(
         TableStyle(
             [
                 ("BOX", (0, 0), (-1, -1), 0.5, LINE),
                 ("LINEAFTER", (0, 0), (-2, -1), 0.5, LINE),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
                 ("TOPPADDING", (0, 0), (-1, -1), 7),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
                 ("LEFTPADDING", (0, 0), (-1, -1), 9),
             ]
         )
     )
-    story += [kt, Spacer(1, 6)]
-    story += [Paragraph("• " + _e(line), body) for line in _findings(case)]
-    story += [Spacer(1, 4), Paragraph(_e(_CONFIDENCE), small)]
+    contents = TableOfContents()
+    contents.levelStyles = [
+        ParagraphStyle(
+            "toc", parent=body, fontSize=9.2, leading=15, textColor=BAND, rightIndent=0
+        )
+    ]
+    contents.dotsMinLevel = 0
+    story += [
+        kt,
+        Spacer(1, 4),
+        Paragraph("Key findings", lead),
+        *(Paragraph(_e(f), finding, bulletText="•") for f in _findings(case)),
+        Spacer(1, 6),
+        Paragraph("Contents", lead),
+        contents,
+    ]
+    if strong or weak or signups:
+        story += [
+            Paragraph("How to read the confidence", lead),
+            Paragraph(_e(_CONFIDENCE), small),
+        ]
+    story.append(PageBreak())
 
     def grid(items, columns=3):
         """Compact cells, several per row (``items``: text, url, grade)."""
@@ -1154,6 +1432,80 @@ def to_pdf(case: dict) -> bytes:
         )
         return t
 
+    # --- domains and addresses ------------------------------------------------
+    tone = {"high": BAD, "medium": "#a14a00", "info": "#5f6f7b"}
+    for item in _network(case):
+        flow = [
+            Paragraph(
+                f'<font name="{BOLD}" color="{tone[n["level"]]}">{_LEVEL[n["level"]]}</font>  {_e(n["text"])}',
+                ParagraphStyle("note", parent=body, spaceAfter=2.5),
+            )
+            for n in item["notes"]
+        ]
+        if flow:
+            flow.append(Spacer(1, 4))
+        rows = [
+            [Paragraph(_e(k), head), P(v[:600])]
+            for k, v in item["facts"]
+        ]  # fmt: skip
+        rows += [
+            [
+                Paragraph(_e(f"Breached: {b['name']}"), head),
+                P(
+                    f"{_date(b['date'])} · {b['records']:,} records · {', '.join(b['data'])}"
+                ),
+            ]
+            for b in item["breaches"]
+        ]
+        if rows:
+            t = Table(rows, colWidths=[44 * mm, CW - 44 * mm])
+            t.setStyle(
+                TableStyle(
+                    [
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                        ("LINEBELOW", (0, 0), (-1, -1), 0.4, LINE),
+                        ("BACKGROUND", (0, 0), (0, -1), PALE),
+                    ]
+                )
+            )
+            flow += [t, Spacer(1, 6)]
+        story += section(item["name"], flow)
+        for title, hosts in (
+            (f"Subdomains of {item['name']}", item["subdomains"]),
+            (f"Sites on {item['name']}", item["hosted"]),
+        ):
+            if hosts:
+                flow = [grid([(h, "", "") for h in hosts[:150]]), Spacer(1, 6)]
+                if len(hosts) > 150:
+                    flow.append(
+                        Paragraph(
+                            f"{len(hosts) - 150:,} more in the HTML and CSV exports.",
+                            small,
+                        )
+                    )
+                story += section(title, flow, len(hosts))
+    people = rep.get("employees") or []
+    if people:
+        story += section(
+            "People",
+            [
+                Paragraph(_PEOPLE_NOTE, small),
+                Spacer(1, 4),
+                *table(
+                    ["Name", "Position", "Link"],
+                    [
+                        [P(e["title"]), P(e["subtitle"]), link(e["url"])]
+                        for e in people[:80]
+                    ],
+                    [44, 64, 70],
+                ),
+            ],
+            len(people),
+        )
+
     # --- accounts -------------------------------------------------------------
     acc_rows = []
     for a in strong:
@@ -1175,18 +1527,20 @@ def to_pdf(case: dict) -> bytes:
                 link((a.get("urls") or [""])[0]),
             ]
         )
-    story += section(
-        f"Accounts ({len(strong)})",
-        table(
-            ["Confidence", "Platform", "Handle", "Found by", "Link"],
-            acc_rows,
-            [24, 30, 36, 36, 52],
-            empty="No account is supported by more than one source.",
-        ),
-    )
+    if strong or not network:
+        story += section(
+            "Accounts",
+            table(
+                ["Confidence", "Platform", "Handle", "Found by", "Link"],
+                acc_rows,
+                [24, 30, 36, 36, 52],
+                empty="No account is supported by more than one source.",
+            ),
+            len(strong),
+        )
     if weak:
         story += section(
-            f"Single-source hits ({len(weak)})",
+            "Single-source hits",
             [
                 Paragraph(
                     "Each reported by one source only: leads to verify, not findings.",
@@ -1205,11 +1559,12 @@ def to_pdf(case: dict) -> bytes:
                 ),
                 Spacer(1, 6),
             ],
+            len(weak),
         )
     signup_text = _signup_text(signups)
     if signups:
         story += section(
-            f"E-mail registrations ({len(signups)})",
+            "E-mail registrations",
             [
                 Paragraph(
                     "Sites that answered that the address has an account there. "
@@ -1227,6 +1582,7 @@ def to_pdf(case: dict) -> bytes:
                 ),
                 Spacer(1, 6),
             ],
+            len(signups),
         )
     recovery = rep.get("recovery") or []
     if recovery:
@@ -1263,10 +1619,13 @@ def to_pdf(case: dict) -> bytes:
         for k in label
         for r in [x for x in identity.get(k) or [] if not x.get("doubtful")][:12]
     ]
-    story += section(
-        "Identity attributes",
-        table(["Type", "Value", "Count", "Reported by"], id_rows, [24, 68, 16, 70]),
-    )
+    if id_rows:
+        story += section(
+            "Identity attributes",
+            table(
+                ["Type", "Value", "Sources", "Reported by"], id_rows, [24, 68, 18, 68]
+            ),
+        )
 
     # --- places ---------------------------------------------------------------------
     pl_rows = [
@@ -1319,7 +1678,9 @@ def to_pdf(case: dict) -> bytes:
                 cell,
             )
 
-        flow = table(
+        years = _breach_years(rep)
+        chart = [_year_chart(years, CW, REG), Spacer(1, 6)] if years else []
+        flow = chart + table(
             ["Breach", "Date", "Records", "Exposed data"],
             [
                 [
@@ -1341,11 +1702,11 @@ def to_pdf(case: dict) -> bytes:
                 ),
                 Spacer(1, 6),
             ]
-        story += section(f"Data breaches ({len(found)})", flow)
+        story += section("Data breaches", flow, len(found))
     infected = rep.get("stealers") or []
     if infected:
         story += section(
-            f"Infostealer infections ({len(infected)})",
+            "Infostealer infections",
             table(
                 ["Date", "Computer", "System", "IP address", "Stolen logins"],
                 [
@@ -1360,6 +1721,7 @@ def to_pdf(case: dict) -> bytes:
                 ],
                 [22, 48, 56, 30, 22],
             ),
+            len(infected),
         )
     other = [
         [P(r["source"]), P(", ".join(r.get("selectors", [])))]
@@ -1425,7 +1787,7 @@ def to_pdf(case: dict) -> bytes:
     )
 
     buf = io.BytesIO()
-    doc = SimpleDocTemplate(
+    doc = Report(
         buf,
         pagesize=A4,
         leftMargin=M,
@@ -1434,9 +1796,9 @@ def to_pdf(case: dict) -> bytes:
         bottomMargin=18 * mm,
         title=f"OSINTToys report — {target}",
         author="OSINTToys",
-        subject="Identity investigation report",
+        subject=f"{_KIND[network]} report",
     )
-    doc.build(story, onFirstPage=cover, canvasmaker=Numbered)
+    doc.multiBuild(story, onFirstPage=cover, onLaterPages=inner)
     return buf.getvalue()
 
 

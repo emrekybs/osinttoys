@@ -33,7 +33,7 @@ import time
 from collections import defaultdict
 
 from celery.utils.log import get_task_logger
-from factories import chain, exposure, insights, result_cache
+from factories import chain, exposure, insights, netkit, result_cache
 from factories.avatar import match_avatars
 from factories.chain import company_from_domain, is_email
 from factories.identity import selector_type
@@ -106,6 +106,8 @@ EXPOSURE_SOURCES = {
 
 # Scanners that only say "this address is registered here"
 REGISTRATION_SOURCES = {"holehe", "userscanner", "socialscan", "emailreg"}
+# Modules about machines and registrations, not about a person
+NETWORK_SOURCES = {"domaininfo", "ipinfo"}
 # Views built from other modules' results: they confirm nothing by themselves
 DERIVED_SOURCES = {"emailreg"}
 
@@ -287,7 +289,9 @@ def collect(param: str, wait: float) -> dict[tuple[str, str], list]:
             elif kind == "wallet":
                 mods = ("crypto",)
             elif kind == "domain":
-                mods = ("crosslinked", "wayback", "pgp")
+                mods = chain.DOMAIN_IDENTITY
+            elif kind == "ip":
+                mods = ("ipinfo",)
             elif kind == "email":
                 mods = EMAIL_SOURCES
             else:
@@ -345,6 +349,8 @@ def correlate(param: str, collected: dict[tuple[str, str], list]) -> dict:
     sources_ok, sources_err = set(), set()
     employees: list[dict] = []
 
+    subject = netkit.host_of(param)
+
     for (module, mparam), res in collected.items():
         if is_error(res):
             sources_err.add(module)
@@ -362,7 +368,18 @@ def correlate(param: str, collected: dict[tuple[str, str], list]) -> dict:
                 if isinstance(item, dict) and isinstance(item.get("lists"), list):
                     employees.extend(item["lists"])
 
-        for entry in section(res, "profile") or []:
+        entries = section(res, "profile") or []
+        if module in NETWORK_SOURCES and str(mparam).lower() != subject:
+            # an employer's accounts or a host's company are not the subject's;
+            # only the organisation behind the subject's own e-mail domain is
+            own = subject.endswith("@" + str(mparam).lower())
+            entries = [
+                {"organization": e["organization"]}
+                for e in entries
+                if own and isinstance(e, dict) and e.get("organization")
+            ]
+
+        for entry in entries:
             if not isinstance(entry, dict):
                 continue
             for social in entry.get("social") or []:
@@ -505,8 +522,19 @@ def correlate(param: str, collected: dict[tuple[str, str], list]) -> dict:
         e for e in employees if str(e.get("title", "")).lower() in known_names
     ]
 
+    # a company's staff is a finding only when its domain is the target
+    staff = []
+    if netkit.is_domain(param):
+        staff = [
+            {k: str(e.get(k) or "") for k in ("title", "subtitle", "url")}
+            for e in employees
+            if isinstance(e, dict) and e.get("title")
+        ]
+
     return {
         "target": param,
+        "infrastructure": insights.infrastructure(collected),
+        "employees": staff,
         "sources_ok": sorted(sources_ok),
         "sources_error": sorted(sources_err),
         "accounts": account_rows,

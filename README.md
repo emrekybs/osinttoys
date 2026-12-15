@@ -6,10 +6,10 @@
 </p>
 <p align="center"><code>#OSINTforGood</code></p>
 
-OSINTToys is an identity investigation tool for OSINT and CTI work. Give it an
-e-mail, username, phone number or crypto wallet. It queries 46 sources in
-parallel, follows the leads they return, and combines everything into one
-profile and one relationship graph.
+OSINTToys is an investigation tool for OSINT and CTI work. Give it an e-mail,
+username, phone number, domain, IP address or crypto wallet. It queries 47
+sources in parallel, follows the leads they return, and combines everything into
+one profile, one relationship graph and one report.
 
 <p align="center"><img src="imgs/osinttoys-dashboard.png" alt="OSINTToys dashboard"></p>
 
@@ -44,6 +44,8 @@ a built-in local queue takes over.
 ```shell
 ./osinttoys scan johndoe
 ./osinttoys scan -e john.doe@example.com -x html,pdf --outdir case/
+./osinttoys scan example.com   # owner, DNS, subdomains, mail security, exposure
+./osinttoys scan 8.8.8.8       # network, location, open ports, reputation
 ./osinttoys modules      # list the sources
 ```
 
@@ -109,5 +111,7 @@ GPL-3.0-or-later. See [LICENSE](LICENSE), [NOTICE](NOTICE) and
 <p align="center">
   <b>Powered by OSINT Community</b><br>
   <code>#OSINTforGood</code><br><br>
-  <img src="imgs/osint-community.jpg" width="220" alt="OSINT Community">
+  <img src="imgs/osint-community.jpg" width="220" alt="OSINT Community"><br><br>
+  <a href="https://www.linkedin.com/company/osintcommunity">LinkedIn</a> ·
+  <a href="https://osint.community/">osint.community</a>
 </p>

@@ -520,6 +520,8 @@ kbd {
 /* ---------- investigation: "More sources" feed (osinttoys.js) ------------ */
 #ot-feed { margin: 32px 0 16px; padding: 0 var(--ott-space-4, 16px); }
 #ot-feed[hidden] { display: none; }
+/* results are in: the "start a search" prompt would push them off screen */
+:root.ot .gatherer-page.ot-has-feed ott-no-data-prompt { display: none; }
 .ot-feed-h { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 14px; }
 .ot-feed-t { margin: 0; font: 700 19px/1.3 var(--ot-font); letter-spacing: -.01em; color: var(--ot-cream); }
 .ot-feed-s { font: 400 13px/1.3 var(--ot-mono); color: var(--ot-muted); }
@@ -766,6 +768,17 @@ kbd {
 .ot-ab-head p { margin: 6px 0 0; font: 400 16px/1.4 var(--ot-font); color: var(--ot-cream); }
 .ot-ab-head .ot-ab-tag { margin: 0; font: 500 13px/1 var(--ot-mono); letter-spacing: .05em; color: var(--ot-orange); }
 .ot-ab-head .ot-ab-ver { color: var(--ot-muted); font: 400 13px/1.4 var(--ot-mono); }
+.ot-ab-org { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px 28px; }
+.ot-ab-org h2 { margin: 0 0 6px !important; }
+.ot-ab-org > img { height: 56px; width: auto; }
+.ot-ab-links { display: flex; flex-wrap: wrap; gap: 10px; }
+.ot-ab-links a {
+  display: inline-flex; align-items: center; gap: 9px; height: 40px; padding: 0 16px; border-radius: 9px;
+  background: var(--ot-navy-2); box-shadow: inset 0 0 0 1px var(--ot-line); color: var(--ot-cream);
+  font: 600 14px/1 var(--ot-font); text-decoration: none;
+}
+.ot-ab-links a:hover { box-shadow: inset 0 0 0 1px var(--ot-orange); }
+.ot-ab-links i { color: var(--ot-orange); font-size: 17px; }
 .ot-ab-card { padding: 20px 24px; border-radius: 12px; background: var(--ot-navy); box-shadow: var(--ot-edge); }
 .ot-ab-card h2 { margin: 0 0 12px; font: 700 17px/1.3 var(--ot-font); color: var(--ot-cream); }
 .ot-ab-card p { margin: 0; font: 400 15px/1.65 var(--ot-font); color: #d9d2c6; }
@@ -787,6 +800,7 @@ kbd {
 .ot-ab-by { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 6px; font: 400 14px/1 var(--ot-font); color: var(--ot-muted); }
 .ot-ab-pw { display: inline-flex; align-items: center; gap: 14px; font: 500 11px/1 var(--ot-mono); letter-spacing: .26em; text-transform: uppercase; }
 .ot-ab-pw img { height: 34px; width: auto; }
+@media (max-width: 1000px) { .ot-ab-org { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 700px) { .ot-ab-head { flex-direction: column; align-items: flex-start; } }
 
 

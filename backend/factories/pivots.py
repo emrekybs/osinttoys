@@ -29,7 +29,7 @@ import os
 import re
 from typing import Any
 
-from factories import result_cache
+from factories import netkit, result_cache
 
 ROLE_LOCALPARTS = {
     "noreply",
@@ -204,6 +204,8 @@ def canonical(value: Any) -> str:
         return ""
     if "@" in v and not v.startswith("@"):
         return v.lower()
+    if netkit.is_ip(v):
+        return v.lower()
     digits = re.sub(r"[\s().\-]", "", v)
     if re.fullmatch(r"\+?\d{7,16}", digits):
         try:
@@ -246,6 +248,8 @@ def worth_following(value: Any) -> bool:
         ):
             return False
         return not JUNK_DOMAINS.search(domain)
+    if netkit.is_ip(v):
+        return netkit.is_public_ip(v)
     digits = re.sub(r"[\s().\-]", "", v)
     if re.fullmatch(r"\+[\d\s().\-]+", v) and not re.fullmatch(r"\+\d{7,16}", digits):
         return False  # "+..." that cannot be a phone number

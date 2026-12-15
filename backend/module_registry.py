@@ -86,5 +86,6 @@ MODULE_REGISTRY: dict[str, tuple[str, bool]] = {
     "crypto": ("modules.crypto.crypto_tasks.t_crypto", False),
     "emailreg": ("modules.emailreg.emailreg_tasks.t_emailreg", False),
     "domaininfo": ("modules.domaininfo.domaininfo_tasks.t_domaininfo", False),
+    "ipinfo": ("modules.ipinfo.ipinfo_tasks.t_ipinfo", False),
     "ahmia": ("modules.ahmia.ahmia_tasks.t_ahmia", False),
 }

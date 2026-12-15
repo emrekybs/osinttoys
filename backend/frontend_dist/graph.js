@@ -36,6 +36,8 @@
     phone:    { label: "Phone",          color: "#3cc58a", size: 40 },
     wallet:   { label: "Wallet",         color: "#f5c451", size: 40 },
     domain:   { label: "Domain",         color: "#6ea8fe", size: 38 },
+    ip:       { label: "IP address",     color: "#5fd0d6", size: 36 },
+    host:     { label: "Subdomain",      color: "#7f9cc9", size: 24 },
     account:  { label: "Account",        color: "#9aa5b1", size: 40 },
     signup:   { label: "Registration",   color: "#6b7480", size: 30 },
     name:     { label: "Name",           color: "#d9dde2", size: 30 },
@@ -43,7 +45,7 @@
     place:    { label: "Place",          color: "#f5a524", size: 30 },
     more:     { label: "Unconfirmed accounts", color: "#7d8690", size: 44 },
   };
-  var ORDER = ["email", "username", "phone", "wallet", "domain", "account", "signup", "name", "org", "place"];
+  var ORDER = ["email", "username", "phone", "wallet", "domain", "ip", "host", "account", "signup", "name", "org", "place"];
 
   var CATEGORY = {
     underground: "#f0525f", forum: "#f5a524",
@@ -62,6 +64,8 @@
     phone: '<rect x="7" y="2.8" width="10" height="18.4" rx="2.2"/><path d="M10.5 18h3"/>',
     wallet: '<rect x="3" y="6.5" width="18" height="13" rx="2"/><path d="M3 10h18M15.5 14.5h2"/><path d="M6 6.5l9-3 1.2 3"/>',
     domain: '<circle cx="12" cy="12" r="8.6"/><path d="M3.4 12h17.2M12 3.4c2.4 2.4 3.6 5.3 3.6 8.6s-1.2 6.2-3.6 8.6M12 3.4C9.6 5.8 8.4 8.7 8.4 12s1.2 6.2 3.6 8.6"/>',
+    ip: '<rect x="3.5" y="4.5" width="17" height="6" rx="1.8"/><rect x="3.5" y="13.5" width="17" height="6" rx="1.8"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/>',
+    host: '<circle cx="12" cy="6" r="2.6"/><circle cx="6" cy="18" r="2.6"/><circle cx="18" cy="18" r="2.6"/><path d="M12 8.6V12M6 15.4V12h12v3.4"/>',
     account: '<rect x="4" y="4" width="16" height="16" rx="4.5"/><circle cx="12" cy="10.2" r="2.6"/><path d="M7.6 17c.9-2 2.4-3 4.4-3s3.5 1 4.4 3"/>',
     signup: '<rect x="4" y="4" width="16" height="16" rx="4.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/>',
     name: '<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><circle cx="9" cy="11" r="2"/><path d="M6 15.5c.6-1.3 1.6-2 3-2s2.4.7 3 2M14.5 10h3M14.5 13h3"/>',
@@ -256,7 +260,7 @@
   function normHandle(h) { return String(h || "").trim().replace(/^@/, "").toLowerCase(); }
   function canonical(type, value) {
     var v = String(value || "").trim();
-    if (type === "email" || type === "domain") return v.toLowerCase();
+    if (type === "email" || type === "domain" || type === "ip") return v.toLowerCase();
     if (type === "phone") {
       var d = v.replace(/[\s().\-]/g, "");
       if (d.charAt(0) !== "+" && /^0\d{10}$/.test(d)) d = "+90" + d.slice(1); // backend default region
@@ -267,6 +271,7 @@
   }
   function selectorType(module, value) {
     if (module === "domaininfo") return "domain";
+    if (module === "ipinfo") return "ip";
     var k = V.kind(value);
     return k === "empty" ? "" : k;
   }
@@ -444,6 +449,21 @@
         if (typeof entry.bio === "string" && entry.bio.trim() && anchor.notes.length < 3) anchor.notes.push(entry.bio.trim());
       });
 
+      // a domain's machines: the addresses it resolves to and its subdomains
+      var net = module === "domaininfo" && pick(r, "raw");
+      if (net && typeof net === "object") {
+        ((net.dns || {}).a || []).slice(0, 6).forEach(function (ip) {
+          var s4 = selector("ip", ip, module);
+          if (s4) edge(sel.id, s4.id, "fact", module);
+        });
+        ((net.certificates || {}).subdomains || []).slice(0, 24).forEach(function (h) {
+          var sub = node("host:" + h, "host", h);
+          source(sub, module);
+          sub.urls["https://" + h] = 1;
+          edge(sel.id, sub.id, "fact", module);
+        });
+      }
+
       // pivots: selectors found here that the orchestrator followed
       var tasks = pick(r, "tasks") || [];
       tasks.forEach(function (t) {
@@ -494,7 +514,10 @@
       var t = selectorType("", r);
       return t ? "sel:" + t + ":" + canonical(t, r) : "";
     }).filter(function (id) { return nodes[id]; });
-    if (roots.length) {
+    // a lone domain or IP address is the centre itself: there is no person
+    var lone = roots.length === 1 && /^sel:(ip|domain):/.test(roots[0]);
+    if (lone) nodes[roots[0]].meta.root = true;
+    if (roots.length && !lone) {
       var bestName = Object.keys(subjectNames).sort(function (a, b) { return subjectNames[b] - subjectNames[a]; })[0];
       var subj = node("subject", "subject", bestName && nodes[bestName] ? nodes[bestName].label : "Subject");
       subj.meta.nameNode = bestName || "";
