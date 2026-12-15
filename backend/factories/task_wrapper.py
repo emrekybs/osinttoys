@@ -23,6 +23,7 @@ from typing import Any
 from celery.utils.log import get_task_logger
 from celery_app import celery
 from factories import result_cache
+from factories.output_builder import tidy_timeline
 
 logger = get_task_logger(__name__)
 
@@ -84,6 +85,7 @@ def module_task(
 
                 # --- Call the real processing function ---
                 total = func(*args, **kwargs)
+                tidy_timeline(total)
 
             except (Exception, SystemExit) as exc:
                 # SystemExit: some vendored CLIs call sys.exit() on errors

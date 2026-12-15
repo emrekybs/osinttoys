@@ -56,7 +56,7 @@ def targets_for(param: str) -> list[tuple[str, str]]:
 
 
 _GENERIC_TITLE = re.compile(
-    r"log ?in|sign ?up|not found|page|error|blocked|just a moment|attention required|"
+    r"log ?in|sign ?up|not found|page|error|blocked|just a moment|your browser|captcha|attention required|"
     r"twitter|instagram|facebook|linkedin|tiktok|reddit|github|youtube|telegram|medium|^x$",
     re.I,
 )

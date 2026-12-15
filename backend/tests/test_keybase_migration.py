@@ -620,8 +620,8 @@ class TestPGPKeyMetadata:
         )
         assert pgp_entry is not None
         assert pgp_entry["icon"] == "fas fa-fingerprint"
-        # ctime=1400000000 → "2014/..." — basic sanity check
-        assert pgp_entry["date"].startswith("2014/")
+        # ctime=1400000000 → "2014-..." — basic sanity check
+        assert pgp_entry["date"].startswith("2014-")
 
     def test_pgp_key_url_in_profile(self, mock_fontcheat, mock_analize_rrss):
         result = _run_with_full_response(KEYBASE_API_RESPONSE)

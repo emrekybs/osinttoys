@@ -1762,7 +1762,7 @@ class TestSSHKeyTimeline:
         assert key_entries[0]["icon"] == "fas fa-key"
 
     def test_ssh_key_timeline_date_format(self, mock_location_geo):
-        """SSH key timeline entry date matches YYYY/MM/DD HH:MM:SS format."""
+        """SSH key timeline entry uses the common date format."""
         from modules.github.github_tasks import p_github
 
         mock_session_instance = _make_session_mock()
@@ -1774,7 +1774,7 @@ class TestSSHKeyTimeline:
 
         timeline = next(item["timeline"] for item in result if "timeline" in item)
         key_entries = [t for t in timeline if "SSH Key Added" in t.get("action", "")]
-        assert key_entries[0]["date"] == "2021/03/01 00:00:00"
+        assert key_entries[0]["date"] == "2021-03-01"
 
     def test_no_keys_no_key_timeline_entries(self, mock_location_geo):
         """When keys endpoint returns empty list, no key timeline entries."""

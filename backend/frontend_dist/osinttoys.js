@@ -1053,12 +1053,78 @@
   // Re-attach after Angular re-renders the Gatherer / Home page.
   // A scan re-renders the page dozens of times a second; the attach checks
   // run at most once per frame, and only the ones the current page needs.
+  // Identity page: plain lists where the stock page draws word clouds, no
+  // repeated values, and the searched selector as title when no name is known.
+  var CLOUDS = {
+    "Possible Names": "names", "Possible Usernames": "usernames",
+    "Possible Organizations": "organizations", "Possible Locations": "locations",
+  };
+  function norm(v) { return String(v || "").trim().toLowerCase().replace(/\s+/g, " "); }
+  // "." or "Unknown" or a bot check is not a finding
+  var BLANK = /^(unknown|none|null|n\/a|undefined|nan|checking your browser.*|just a moment.*)$/i;
+  function says(v) { return /[\p{L}\p{N}]/u.test(v) && !BLANK.test(v); }
+  function setText(node, html) { if (node.__ot !== html) { node.__ot = html; node.innerHTML = html; } }
+
+  function tidyProfile() {
+    var page = document.querySelector("ott-profile-page");
+    if (!page) return;
+    var store = window.__otProfile;
+    page.querySelectorAll("ott-profile-data ott-card").forEach(function (card) {
+      var title = card.querySelector(".card-title");
+      var key = title && CLOUDS[title.textContent.trim()];
+      var cloud = card.querySelector(".cloud-container");
+      if (key && cloud && store && typeof store[key] === "function") {
+        var by = {}, rows = [];
+        store[key]().forEach(function (v) {
+          var id = norm(v.label);
+          if (!says(id)) return;
+          if (!by[id]) { by[id] = { label: String(v.label).trim(), from: [] }; rows.push(by[id]); }
+          if (v.source && by[id].from.indexOf(v.source) < 0) by[id].from.push(v.source);
+        });
+        rows.sort(function (a, b) { return b.from.length - a.from.length; });
+        var list = card.querySelector(".ot-vals");
+        if (!list) {
+          list = document.createElement("ul");
+          list.className = "ot-vals";
+          cloud.parentNode.insertBefore(list, cloud);
+          cloud.style.display = "none";
+        }
+        setText(list, rows.map(function (r) {
+          return "<li><span>" + esc(r.label) + "</span>" + (r.from.length > 1 ? "<b>" + r.from.length + " sources</b>" : "") + "</li>";
+        }).join(""));
+      }
+      var seen = {};
+      card.querySelectorAll(".labeled-item").forEach(function (li) {
+        var v = norm(li.textContent), twin = !!seen[v] || v === "0";
+        seen[v] = 1;
+        if (li.hidden !== twin) li.hidden = twin;
+      });
+      // nothing left to show: no empty card
+      var items = card.querySelectorAll(".labeled-item, .ot-vals li");
+      var bare = !!card.querySelector(".labeled-list, .ot-vals") && !Array.prototype.some.call(items, function (li) { return !li.hidden; });
+      var shown = bare ? "none" : "";
+      if (card.style.display !== shown) card.style.display = shown;
+    });
+    var box = page.querySelector(".profile-summary");
+    if (!box || !roots.length) return;
+    var own = box.querySelector(".ot-who");
+    if (box.querySelector(".profile-name")) { if (own) own.remove(); }
+    else {
+      if (!own) { own = document.createElement("h2"); own.className = "ot-who"; box.insertBefore(own, box.firstChild); }
+      setText(own, esc(roots.join(", ")));
+    }
+    var k = kind(roots[0]), mark = page.querySelector(".avatar-placeholder i");
+    var cls = k === "domain" ? "fas fa-globe" : k === "ip" ? "fas fa-server" : "";
+    if (mark && cls && mark.className !== cls) mark.className = cls;
+  }
+
   var attachQueued = false;
   function attach() {
     attachQueued = false;
     var path = location.pathname;
     if (/^\/(principal)?\/?$/.test(path)) homeMount(); else homeEl = null;
     if (/^\/apikeys/.test(path)) keyAreas();
+    if (/^\/profile/.test(path)) tidyProfile();
     if (document.querySelector("ott-advance-search-overlay")) advancedMore();
     if (/^\/gatherer/.test(path)) {
       reportButton();

@@ -259,6 +259,13 @@ JS_PATCHES = [
         "To collect information it is necessary to enter an e-mail address in the search window that can be activated from the magnifying glass present in the button above, below or from the magnifying glass located in the upper right corner.",
         "Start a search from the dashboard, the buttons here or the search box at the top right (press /). An e-mail, a username, a phone number, a domain, an IP address or a wallet: several at once, separated by commas.",
     ),
+    # the word clouds of the Identity page overlap and drop what does not fit;
+    # osinttoys.js lists the same values instead
+    (
+        "identity page values",
+        "toLabelCloud(h){return h.map(",
+        "toLabelCloud(h){window.__otProfile=this.store;return h.map(",
+    ),
     ("logo alt text", '"iKy Logo"', '"OSINTToys"'),
     # /result long-polls for OSINTTOYS_RESULT_WAIT (5s) then the UI polls /state
     # every 2s; upstream gives up after 60 polls (2 min) — too short for

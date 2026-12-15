@@ -456,8 +456,14 @@
           var s4 = selector("ip", ip, module);
           if (s4) edge(sel.id, s4.id, "fact", module);
         });
-        ((net.certificates || {}).subdomains || []).slice(0, 24).forEach(function (h) {
+        var subs = (net.certificates || {}).subdomains || [];
+        subs.filter(function (h) {
+          return h.indexOf("www.") !== 0 || subs.indexOf(h.slice(4)) < 0; // www twin of a listed name
+        }).slice(0, 24).forEach(function (h) {
           var sub = node("host:" + h, "host", h);
+          // the domain is the node next to it: "mail" says as much as "mail.acme.com"
+          var tail = "." + sel.label.toLowerCase();
+          if (h.slice(-tail.length) === tail) sub.meta.short = h.slice(0, -tail.length);
           source(sub, module);
           sub.urls["https://" + h] = 1;
           edge(sel.id, sub.id, "fact", module);
@@ -560,7 +566,7 @@
       var p = n.display || n.platform;
       return n.type === "signup" || handles[n.handle] ? p : p + " \u00b7 " + n.handle;
     }
-    var l = n.label;
+    var l = n.meta.short || n.label;
     return l.length > 34 ? l.slice(0, 32) + "…" : l;
   }
 
@@ -699,10 +705,12 @@
   ];
 
   function layoutOptions(randomize) {
+    // up to this size every label is readable, so the layout keeps room for it
+    var roomy = cy.nodes(":visible").length <= 90;
     return {
       name: window.cytoscapeFcose ? "fcose" : "cose",
       quality: "proof", randomize: !!randomize, animate: !randomize, animationDuration: 450,
-      fit: true, padding: 48, nodeDimensionsIncludeLabels: false, packComponents: true,
+      fit: true, padding: 48, nodeDimensionsIncludeLabels: roomy, packComponents: true,
       nodeRepulsion: function (n) { return n.hasClass("signup") ? 2200 : n.hasClass("account") ? 3800 : 8000; },
       idealEdgeLength: function (e) {
         var k = e.data("kind");
@@ -1165,7 +1173,9 @@
   }
 
   // ---- show / hide -----------------------------------------------------------------
+  function onPage() { return /^\/graph\/?$/.test(location.pathname); }
   function show() {
+    if (!onPage()) return; // left again while the libraries were loading
     mount();
     visible = true;
     el.hidden = false;

@@ -327,7 +327,7 @@ class TestVenmoGatherItemsCore:
         timeline = next(item["timeline"] for item in result if "timeline" in item)
         assert len(timeline) >= 1
         assert timeline[0]["action"] == "Start : Venmo"
-        assert timeline[0]["date"] == "2021-05-01T00:00:00"
+        assert timeline[0]["date"] == "2021-05-01"
 
     def test_profile_has_photos(self, mock_venmo_api):
         """REQ-5: profile must include photos array."""

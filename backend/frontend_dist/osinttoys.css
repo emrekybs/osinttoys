@@ -604,7 +604,7 @@ kbd {
   display: flex; flex-direction: column; background: transparent;
   font-family: var(--ot-font); color: var(--ot-cream);
 }
-#ot-graph[hidden] { display: none; }
+#ot-graph[hidden], :root:not(.ot-on-graph) #ot-graph { display: none; }
 #ot-graph button, #ot-graph select, #ot-graph input { font: inherit; color: inherit; }
 .vg-bar {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 16px; align-items: center;
@@ -822,3 +822,22 @@ kbd {
 /* stock cards whose module failed (osinttoys.js: toggleBlankCard) */
 :root.ot-blank-emailrep ott-emailrep-details,
 :root.ot-blank-leaklookup ott-leaklookup-email { display: none !important; }
+
+/* ---------- identity page (/profile) ------------------------------------- */
+:root.ot ott-profile-page { max-width: none; padding: 16px 20px; }
+:root.ot ott-profile-page .profile-panel { border: 0; }
+:root.ot ott-profile-page .profile-header { background: var(--ot-navy); border: 0; border-radius: var(--ot-radius); padding: 20px 24px; }
+:root.ot ott-profile-page .avatar-wrapper { width: 104px; height: 104px; box-shadow: none; }
+:root.ot ott-profile-page .avatar { filter: none; }
+:root.ot ott-profile-page .profile-name, .ot-who { margin: 0 0 6px; font: 700 24px/1.25 var(--ot-font); color: var(--ot-cream); text-shadow: none; overflow-wrap: anywhere; }
+:root.ot ott-profile-page .summary-sep { display: none; }
+:root.ot ott-profile-page .summary-bar { gap: 8px 28px; flex-wrap: wrap; }
+:root.ot ott-profile-page .summary-label { color: var(--ot-muted); opacity: 1; }
+:root.ot ott-profile-page .profile-data { padding-top: 4px; }
+.labeled-item[hidden] { display: none !important; }
+.ot-vals { list-style: none; margin: 0; padding: 0; }
+.ot-vals li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--ot-line); font: 400 14px/1.4 var(--ot-font); color: var(--ot-cream); }
+.ot-vals li:last-child { border-bottom: 0; }
+.ot-vals span { min-width: 0; overflow-wrap: anywhere; }
+.ot-vals b { flex: none; font: 400 12px/1.4 var(--ot-font); color: var(--ot-muted); }
+:root.ot ott-profile-data .card-body { max-height: 320px; overflow-y: auto; }

@@ -382,3 +382,17 @@ def test_socials_need_the_whole_host_name():
     ]
     found = find_socials("http://www.twitter.com/acme http://mobile.twitter.com/beta")
     assert {s["handle"] for s in found} == {"acme", "beta"}
+
+
+def test_event_dates_get_one_sortable_spelling():
+    from factories.output_builder import event_date, tidy_timeline
+
+    assert event_date("June 28, 2009") == "2009-06-28"
+    assert event_date("21 April 2016 @ 08:58 UTC") == "2016-04-21 08:58:00"
+    assert event_date("Thu, 22 Sep 2011 06:52:46 +0300") == "2011-09-22 03:52:46"
+    assert event_date("2026-11-24T06:45:26+00:00") == "2026-11-24 06:45:26"
+    for kept in ("2014", "2014-05", "2014-05-01", "May 2014", "1416787200", "", "soon"):
+        assert event_date(kept) == kept
+    total = [{"module": "x"}, {"timeline": [{"date": "June 28, 2009"}, {"a": 1}]}]
+    tidy_timeline(total)
+    assert total[1]["timeline"][0]["date"] == "2009-06-28"

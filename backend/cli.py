@@ -566,7 +566,12 @@ def cmd_serve(args) -> int:
     )
     try:
         uvicorn.run(
-            _gateway(frontend), host=args.host, port=args.port, log_level="info"
+            _gateway(frontend),
+            host=args.host,
+            port=args.port,
+            log_level="info",
+            # an open browser tab must not keep Ctrl+C waiting forever
+            timeout_graceful_shutdown=3,
         )
     finally:
         stop()
