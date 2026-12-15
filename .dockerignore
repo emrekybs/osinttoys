@@ -1,0 +1,34 @@
+# Version control
+.git/
+.gitignore
+
+# Python
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+.venv/
+
+# Local secrets: never bake them into an image
+backend/factories/apikeys.json
+backend/cookies/*
+!backend/cookies/.gitkeep
+
+# Node
+node_modules/
+
+# Dev tooling
+justfile
+osinttoys
+.claude/
+
+# CI/CD & deployment configs
+.gitlab-ci.yml
+install/vagrant/
+
+# Documentation (not needed in image)
+*.md
+LICENSE
+
+# OS files
+.DS_Store
+Thumbs.db
