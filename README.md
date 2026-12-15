@@ -58,9 +58,7 @@ docker compose up -d     # then open http://localhost:4300
 
 ## Example
 
-Results for `johndoe@gmail.com`, a placeholder address that appears in many
-breaches: where it is registered, the breaches it appears in and what they
-exposed.
+Results: Where the account is registered, which data breaches it appears in, and what information was exposed.
 
 <p align="center"><img src="imgs/osinttoys-results.png" alt="Results for johndoe@gmail.com"></p>
 
