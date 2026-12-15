@@ -1,7 +1,7 @@
 # socmint_tools
 
 Public-data OSINT collectors vendored from
-[SOCMIntelligence](https://github.com/emrekybs/SOCMIntelligence) (Emre Kybs).
+SOCMIntelligence.
 Each script is a standalone CLI that prints one JSON object; OSINTToys runs them in a
 subprocess through `factories/socmint_runner.py` (thread/process safe) and
 converts the output into OSINTToys's positional result format in

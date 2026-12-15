@@ -1226,9 +1226,7 @@
       '</ul><p class="ot-ab-note">Licences and notices ship with the package (NOTICE, CREDITS.md).</p></section>' +
       '<section class="ot-ab-card ot-ab-legal"><h2>Responsible use</h2><p>Public sources only. Checks that would notify the person being searched are never run, ' +
       "and your API keys and cookies stay on this machine. Use it within the law and the terms of the sites it reads.</p></section>" +
-      '<footer class="ot-ab-by"><span class="ot-ab-pw">Powered by<img src="assets/images/osint-community.png" alt="OSINT Community" height="34"></span>' +
-      '<span class="ot-ab-dev">Developed by <a href="https://github.com/emrekybs" target="_blank" rel="noopener noreferrer">' +
-      '<i class="fab fa-github"></i>Emre K\u00f6yba\u015f\u0131</a></span></footer></div>';
+      '<footer class="ot-ab-by"><span class="ot-ab-pw">Powered by<img src="assets/images/osint-community.png" alt="OSINT Community" height="34"></span></footer></div>';
     return h;
   }
 

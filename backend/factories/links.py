@@ -1,7 +1,7 @@
 """Profile links -> (platform, handle).
 
 Used to cross-check what one profile says about another: a GitHub bio
-that links ``twitter.com/emrekybs8`` names a Twitter account of the same
+that links ``twitter.com/janedoe8`` names a Twitter account of the same
 person, which is stronger evidence than a username that merely exists on
 Twitter.
 """
@@ -118,7 +118,7 @@ def is_site_page(platform: str, handle: str) -> bool:
 
 
 def profile_from_url(url: str) -> tuple[str, str] | None:
-    """``https://x.com/emrekybs8`` -> ("twitter", "emrekybs8")."""
+    """``https://x.com/janedoe8`` -> ("twitter", "janedoe8")."""
     u = str(url or "").strip()
     if not u:
         return None

@@ -838,7 +838,12 @@ def test_crossref_avatar_upgrade_and_phone_wallet(monkeypatch):
             profile=[
                 {
                     "social": [
-                        {"name": "Telegram", "url": "https://t.me/jd", "username": "jd"}
+                        {
+                            "name": "Telegram",
+                            "url": "https://t.me/jd",
+                            "username": "jd",
+                        },
+                        {"name": "Medium", "url": "https://m/jd", "username": "jd"},
                     ]
                 },
                 {"photos": [{"picture": "https://x/a", "title": "telegram"}]},
@@ -871,7 +876,7 @@ def test_crossref_avatar_upgrade_and_phone_wallet(monkeypatch):
     )
     fake_matches = [
         {
-            "accounts": [["steam", "jd"], ["telegram", "jd"]],
+            "accounts": [["steam", "jd"], ["telegram", "jd"], ["medium", "jd"]],
             "pictures": ["https://x/a", "https://x/b"],
             "modules": ["steam", "telegram"],
             "distance": 2,
@@ -881,7 +886,10 @@ def test_crossref_avatar_upgrade_and_phone_wallet(monkeypatch):
         out = crossref_tasks.t_crossref("jd", dev_mode=False)
     rep = sec(out, "raw")
     acc = {a["platform"].lower(): a for a in rep["accounts"]}
-    assert acc["telegram"]["confidence"] == "likely" and acc["telegram"]["avatar_match"]
+    # one source only, raised by the shared picture
+    assert acc["medium"]["confidence"] == "likely" and acc["medium"]["avatar_match"]
+    # the platform itself answered
+    assert acc["telegram"]["confidence"] == "confirmed"
     assert rep["identity"]["phone"][0]["value"] == "+905321234567"
     assert rep["identity"]["wallet"][0]["value"] == BTC
     assert "phone" in rep["sources_ok"]

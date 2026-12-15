@@ -9,15 +9,19 @@ against the raw data it was built from.
 
 from __future__ import annotations
 
+import base64
 import csv
 import hashlib
 import html
 import io
 import itertools
 import json
+import re
 import uuid
 from datetime import UTC, datetime
-from xml.sax.saxutils import escape as xml_escape
+from xml.sax.saxutils import escape as _xml_escape
+
+from factories import exposure
 
 FORMATS = {
     "json": ("application/json", "json"),
@@ -28,6 +32,12 @@ FORMATS = {
     "csv": ("text/csv; charset=utf-8", "csv"),
 }
 _NS = uuid.UUID("6f0d0c3e-9b2a-4a51-8a8e-1b9a0f1e7c11")
+
+
+def xml_escape(text: str, entities: dict | None = None) -> str:
+    """Escape for XML and drop the control characters XML forbids."""
+    clean = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", str(text))
+    return _xml_escape(clean, entities or {})
 
 
 def _section(result, key):
@@ -50,6 +60,136 @@ def _status(result) -> str:
     return "OK"
 
 
+def _date(value) -> str:
+    """One date style everywhere: ``2025-11-10 10:32``, a day, or a year."""
+    v = str(value or "").strip()
+    m = re.match(r"(\d{4})(?:[-/](\d{1,2})(?:[-/](\d{1,2}))?)?", v)
+    if not m:
+        return v[:16]
+    day = "-".join(x if i == 0 else x.zfill(2) for i, x in enumerate(m.groups()) if x)
+    clock = re.match(r"[T ](\d{2}:\d{2})", v[m.end() :])
+    if not clock or clock[1] == "00:00":
+        return day
+    return f"{day} {clock[1]}"
+
+
+def _events(case: dict) -> list[dict]:
+    """Timeline for people, newest first. Breaches have their own section;
+    the same event told by two modules is kept once."""
+    out, seen = [], set()
+    for ev in case.get("timeline") or []:
+        if ev.get("module") in ("leaks", "leaklookup"):
+            continue
+        row = {
+            "date": _date(ev.get("date")),
+            "module": str(ev.get("module") or ""),
+            "action": str(ev.get("action") or ""),
+            "detail": str(ev.get("desc") or ""),
+        }
+        key = (row["date"], row["action"], row["detail"])
+        if key not in seen:
+            seen.add(key)
+            out.append(row)
+    out.sort(key=lambda e: e["date"], reverse=True)
+    # fifty "key created" lines say less than one line with the count
+    groups: dict[tuple, list[dict]] = {}
+    for row in out:
+        key = (row["module"], row["action"], row["detail"])
+        groups.setdefault(key, []).append(row)
+    for same in groups.values():
+        if len(same) > 5:
+            same[0]["detail"] = (
+                f"{len(same)} times, {same[-1]['date'][:10]} to {same[0]['date'][:10]}"
+            )
+            for row in same[1:]:
+                row["date"] = ""
+    return [e for e in out if e["date"]]
+
+
+def _split_accounts(report: dict) -> tuple[list[dict], list[dict], list[dict]]:
+    """(supported profiles, single-source profiles, e-mail registrations)"""
+    strong, weak, signups = [], [], []
+    for a in report.get("accounts") or []:
+        if a.get("kind") == "registration":
+            signups.append(a)
+        elif a.get("confidence") in ("confirmed", "likely") or a.get("underground"):
+            strong.append(a)
+        else:
+            weak.append(a)
+    signups.sort(key=lambda a: (a["confidence"] != "confirmed", a["platform"].lower()))
+    return strong, weak, signups
+
+
+def _signup_text(signups: list[dict]):
+    """Label of a registration; names the address when there are several."""
+    many = len({a["handle"] for a in signups}) > 1
+    return lambda a: f"{a['platform']} · {a['handle']}" if many else a["platform"]
+
+
+def _name(report: dict) -> dict | None:
+    from modules.crossref.crossref_tasks import best_name
+
+    return best_name(report)
+
+
+def _plural(n: int, word: str, many: str = "") -> str:
+    return f"{n:,} {word if n == 1 else many or word + 's'}"
+
+
+def _findings(case: dict) -> list[str]:
+    """The case in a few plain sentences (HTML and PDF summary)."""
+    rep = case.get("report") or {}
+    strong, weak, signups = _split_accounts(rep)
+    facts = rep.get("exposure_summary") or {}
+    out = []
+    name = _name(rep)
+    if name:
+        out.append(
+            f"Most reported name: {name['value']} ({', '.join(name['sources'])})."
+        )
+    if strong or weak:
+        out.append(
+            f"{_plural(len(strong), 'account')} backed by more than one source or by the "
+            f"platform itself, {len(weak)} seen by a single source."
+        )
+    if signups:
+        both = sum(1 for a in signups if a["confidence"] == "confirmed")
+        mails = len({a["handle"] for a in signups})
+        who = "The e-mail address is" if mails == 1 else f"{mails} e-mail addresses are"
+        out.append(
+            f"{who} registered on {_plural(len({a['platform'] for a in signups}), 'site')}"
+            + (f", {both} of them verified by two scanners." if both else ".")
+        )
+    if facts.get("breaches"):
+        span = facts["first_year"]
+        if facts["last_year"] != span:
+            span = f"{span}-{facts['last_year']}"
+        out.append(
+            f"Found in {_plural(facts['breaches'], 'data breach', 'data breaches')}"
+            + (f" ({span})" if span else "")
+            + f"; {facts['with_passwords']} of them exposed passwords."
+        )
+    if facts.get("infected_computers"):
+        out.append(
+            f"Credentials were stolen from {_plural(facts['infected_computers'], 'infected computer')}"
+            f", most recently on {facts['last_infection'] or 'an unknown date'}."
+        )
+    act = case.get("activity") or {}
+    if act.get("estimate"):
+        out.append(f"Likely time zone: {act['estimate']} ({act.get('basis', '')}).")
+    if not out:
+        out.append("No source returned a finding for this selector.")
+    return out
+
+
+_CONFIDENCE = (
+    "Confirmed: three or more independent sources, or the platform's own data. "
+    "Likely: two sources, or the same profile picture. Candidate: one source only. "
+    "For e-mail registrations, two scanners agreeing is confirmed and one is likely. "
+    "A matching username is not proof of identity."
+)
+
+
 def build_case(
     target: str, collected: dict[tuple[str, str], list], report: dict | None = None
 ) -> dict:
@@ -57,6 +197,14 @@ def build_case(
     from modules.crossref.crossref_tasks import correlate
 
     report = report or correlate(target, collected)
+    if "breaches" not in report:  # correlated by an older version
+        found, infected = exposure.breaches(collected), exposure.stealers(collected)
+        report = {
+            **report,
+            "breaches": found,
+            "stealers": infected,
+            "exposure_summary": exposure.summary(found, infected),
+        }
     modules = {}
     timeline = []
     for (module, param), result in sorted(collected.items()):
@@ -105,32 +253,86 @@ def to_json(case: dict) -> bytes:
     return json.dumps(case, indent=2, ensure_ascii=False, default=str).encode()
 
 
+def _cell(value) -> str:
+    """Spreadsheets run cells that start with = + - @: make those plain text."""
+    text = str(value if value is not None else "")
+    if text[:1] in ("=", "@", "\t", "\r") or (
+        text[:1] in ("+", "-") and not re.fullmatch(r"[+-][\d\s().-]+", text)
+    ):
+        return "'" + text
+    return text
+
+
 def to_csv(case: dict) -> bytes:
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["type", "value", "platform", "confidence", "score", "sources", "url"])
+
+    def row(*values):
+        w.writerow([_cell(v) for v in values])
+
+    row(
+        "type",
+        "value",
+        "platform",
+        "confidence",
+        "score",
+        "sources",
+        "url",
+        "date",
+        "details",
+    )
     rep = case["report"]
     for acc in rep.get("accounts", []):
-        w.writerow(
-            [
-                "account",
-                acc["handle"],
-                acc["platform"],
-                acc["confidence"],
-                acc["score"],
-                ";".join(acc["sources"]),
-                (acc["urls"] or [""])[0],
-            ]
+        row(
+            acc.get("kind", "account"),
+            acc["handle"],
+            acc["platform"],
+            acc["confidence"],
+            acc["score"],
+            ";".join(acc["sources"]),
+            (acc["urls"] or [""])[0],
+            "",
+            "",
         )
     for key, rows in rep.get("identity", {}).items():
-        for row in rows:
-            w.writerow(
-                [key, row["value"], "", "", row["score"], ";".join(row["sources"]), ""]
-            )
-    for row in rep.get("exposure", []):
-        for sel in row["selectors"]:
-            w.writerow(["exposure", sel, row["source"], "", "", row["source"], ""])
-    return buf.getvalue().encode()
+        for r in rows:
+            row(key, r["value"], "", "", r["score"], ";".join(r["sources"]), "", "", "")
+    for r in rep.get("recovery") or []:
+        row(
+            f"recovery {r['kind']}",
+            r["value"],
+            r["site"],
+            "",
+            "",
+            "emailreg",
+            "",
+            "",
+            "",
+        )
+    for b in rep.get("breaches") or []:
+        details = "; ".join(b["data"])
+        if b["records"]:
+            details = f"{b['records']} records: {details}".rstrip(": ")
+        for sel in b["selectors"]:
+            sources = ";".join(b["sources"])
+            row("breach", sel, b["name"], "", "", sources, "", b["date"], details)
+    for c in rep.get("stealers") or []:
+        details = "; ".join(x for x in (c["computer"], c["system"], c["ip"]) if x)
+        row(
+            "infostealer",
+            c["selector"],
+            "Hudson Rock",
+            "",
+            "",
+            "hudsonrock",
+            "",
+            c["date"],
+            details,
+        )
+    for r in rep.get("exposure", []):
+        for sel in r["selectors"]:
+            row("exposure", sel, r["source"], "", "", r["source"], "", "", "")
+    return buf.getvalue().encode("utf-8-sig")  # the mark makes Excel read UTF-8
 
 
 # ---------------------------------------------------------------------------
@@ -152,9 +354,12 @@ def _graph(case: dict) -> tuple[list[dict], list[tuple[str, str, str]]]:
             score=acc["score"],
             url=(acc["urls"] or [""])[0],
         )
-        edges.append(("target", nid, "has_account"))
+        signup = acc.get("kind") == "registration"
+        edges.append(("target", nid, "registered_at" if signup else "has_account"))
     for key in ("email", "phone", "name", "wallet", "location", "organization"):
         for row in rep.get("identity", {}).get(key, []):
+            if row.get("doubtful"):
+                continue
             nid = node(f"{key}:{row['value']}", row["value"], key, score=row["score"])
             edges.append(("target", nid, f"has_{key}"))
     for match in rep.get("avatar_matches", []):
@@ -207,13 +412,13 @@ def to_stix(case: dict) -> bytes:
     rep = case["report"]
     common = {"spec_version": "2.1", "created": now, "modified": now}
     target_id = _sid("identity", case["target"])
-    names = rep.get("identity", {}).get("name") or []
+    name = _name(rep)
     objects = [
         {
             "type": "identity",
             "id": target_id,
             **common,
-            "name": names[0]["value"] if names else case["target"],
+            "name": name["value"] if name and name["score"] >= 2 else case["target"],
             "identity_class": "individual",
             "description": f"OSINT subject investigated with OSINTToys (selector: {case['target']}). "
             f"Evidence SHA-256: {case['evidence_sha256']}",
@@ -288,6 +493,7 @@ def to_stix(case: dict) -> bytes:
                 "object_refs": observed,
             }
         )
+    breached = ", ".join(b["name"] for b in rep.get("breaches") or [])
     for row in rep.get("exposure", []):
         nid = _sid("note", f"{case['target']}|{row['source']}")
         objects.append(
@@ -296,7 +502,8 @@ def to_stix(case: dict) -> bytes:
                 "id": nid,
                 **common,
                 "abstract": f"Exposure: {row['source']}",
-                "content": f"Selectors found in {row['source']}: {', '.join(row['selectors'])}",
+                "content": f"Selectors found in {row['source']}: {', '.join(row['selectors'])}"
+                + (f". Breaches: {breached}" if row["source"] == "leaks" else ""),
                 "object_refs": [target_id],
             }
         )
@@ -310,20 +517,47 @@ def to_stix(case: dict) -> bytes:
 
 # ---------------------------------------------------------------------------
 _CSS = """
-:root{--bg:#0b1324;--panel:#14213d;--line:#24365a;--ink:#f6efe4;--dim:#9aa5bc;--acc:#f27a1a;
---ok:#3cc58a;--mid:#6ea8fe;--low:#9aa5bc;--bad:#f0525f}
-@media (prefers-color-scheme: light){:root{--bg:#f7f4ee;--panel:#fff;--line:#e2dccf;--ink:#14213d;--dim:#5d6a82;
---acc:#c2570a;--ok:#1f8a5b;--mid:#1f5fbf;--low:#6b7790;--bad:#c62838}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-main{max-width:1100px;margin:0 auto;padding:28px 16px 60px}h1{font-size:22px;margin:0 0 4px}
-h2{font-size:15px;text-transform:uppercase;letter-spacing:.08em;color:var(--acc);margin:28px 0 10px}
-.meta{color:var(--dim);font-size:12px;word-break:break-all}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px}.card b{display:block;font-size:22px}
-.wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:8px}
-th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--dim);font-weight:600;font-size:12px}
-a{color:var(--acc)}.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;border:1px solid currentColor}
-.confirmed{color:var(--ok)}.likely{color:var(--mid)}.candidate{color:var(--low)}.bad{color:var(--bad)}
+:root{--bg:#f7f4ee;--panel:#fff;--line:#e2dccf;--ink:#14213d;--dim:#5d6a82;--acc:#b04e07;
+--ok:#1a7a50;--mid:#1f5fbf;--low:#5f6b83;--bad:#b9253a;--chip:#f3eee4}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1324;--panel:#14213d;--line:#2a3b5f;--ink:#f6efe4;--dim:#a7b1c6;
+--acc:#f58f3c;--ok:#4fd39a;--mid:#86b6ff;--low:#a7b1c6;--bad:#ff7a86;--chip:#1c2c4e}}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:58px}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{background:#14213d;color:#f6efe4;border-bottom:3px solid #f27a1a}
+.in{max-width:1120px;margin:0 auto;padding:0 18px}header .in{display:flex;gap:22px;align-items:center;padding-top:24px;padding-bottom:24px}
+header img{width:88px;height:88px;flex:none}header p{margin:0;color:#c9cfdd;font-size:13px}header .kind{color:#f58f3c;font-weight:600}
+h1{font-size:clamp(20px,4vw,30px);line-height:1.2;margin:2px 0 6px;overflow-wrap:anywhere}
+nav{position:sticky;top:0;z-index:2;background:var(--panel);border-bottom:1px solid var(--line)}
+nav .in{display:flex;gap:4px 18px;overflow-x:auto;padding-top:10px;padding-bottom:10px}
+nav a{color:var(--ink);text-decoration:none;white-space:nowrap;font-size:13px}nav a:hover{color:var(--acc)}nav b{color:var(--dim);font-weight:400}
+main.in{padding-top:24px;padding-bottom:40px}
+h2{font-size:19px;margin:36px 0 4px}h2 b{color:var(--dim);font-weight:400}.note{color:var(--dim);font-size:13px;margin:0 0 12px;max-width:75ch}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.card{background:var(--panel);padding:14px 16px;color:var(--dim);font-size:13px}.card b{display:block;font-size:26px;line-height:1.2;color:var(--ink)}.card b.bad{color:var(--bad)}
+.sum{padding-left:20px;margin:18px 0 10px;max-width:80ch}.sum li{margin:4px 0}
+.wrap{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px}table{width:100%;border-collapse:collapse}@media (max-width:700px){.wrap table{min-width:640px}}
+th,td{text-align:left;padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:break-word}td:last-child,td.w{overflow-wrap:anywhere}tr:last-child td{border-bottom:0}
+th{color:var(--dim);font-weight:600;font-size:12.5px;white-space:nowrap}td.n,td.d{white-space:nowrap;font-variant-numeric:tabular-nums}td.n,th.n{text-align:right}
+td small{display:block;color:var(--dim)}a{color:var(--mid)}
+.confirmed{color:var(--ok)}.likely{color:var(--mid)}.candidate{color:var(--low)}.bad{color:var(--bad)}.grade{font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:0;padding:0}.chips li{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 10px;overflow-wrap:anywhere}
+.chips a{color:inherit;text-decoration:none}.chips a:hover{text-decoration:underline}.chips li.confirmed,.chips li.likely{color:var(--ink)}
+.chips li::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;background:var(--low)}
+.chips li.confirmed::before{background:var(--ok)}.chips li.likely::before{background:var(--mid)}
+.tag{display:inline-block;background:var(--chip);border-radius:4px;padding:1px 7px;margin:1px 3px 1px 0;font-size:12.5px}.tag.bad{font-weight:600}
+input[type=search]{width:100%;max-width:340px;margin:0 0 10px;padding:8px 12px;font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px}
+:focus-visible{outline:2px solid #f27a1a;outline-offset:2px}details summary{cursor:pointer;font-size:19px;font-weight:700;margin:36px 0 10px}
 .thumbs img{width:56px;height:56px;object-fit:cover;border-radius:6px;margin-right:6px;border:1px solid var(--line)}
+footer{border-top:1px solid var(--line);color:var(--dim);font-size:12.5px;padding:20px 0 40px;overflow-wrap:anywhere}footer strong{color:var(--ink)}
+@media (max-width:600px){header img{width:56px;height:56px}header .in{gap:14px}}
+@media print{:root{--bg:#fff;--panel:#fff;--line:#ccc;--ink:#14213d;--dim:#555;--ok:#1a7a50;--mid:#1f5fbf;--low:#555;--bad:#b9253a;--chip:#f1f1f1}
+nav,input[type=search]{display:none}header{-webkit-print-color-adjust:exact;print-color-adjust:exact}tr{break-inside:avoid}h2{break-after:avoid}}
+"""
+# live filter for the long lists; the report works without it
+_JS = """
+document.querySelectorAll('input[data-for]').forEach(function(i){i.hidden=false;i.addEventListener('input',function(){
+var q=i.value.trim().toLowerCase();document.querySelectorAll('#'+i.dataset.for+' [data-row]').forEach(function(r){
+r.hidden=q!==''&&r.textContent.toLowerCase().indexOf(q)<0})})});
 """
 
 
@@ -331,94 +565,272 @@ def _e(v) -> str:
     return html.escape(str(v if v is not None else ""))
 
 
+def _a(url: str, text: str = "") -> str:
+    if not str(url).startswith(("http://", "https://")):
+        return _e(text or url)
+    return (
+        f'<a href="{_e(url)}" rel="noreferrer noopener" target="_blank">'
+        f"{_e(text or url)}</a>"
+    )
+
+
 def to_html(case: dict) -> bytes:
+    """One self-contained page: no external files, readable offline, printable."""
     rep = case["report"]
-    accounts = rep.get("accounts", [])
-    counts = {
-        g: sum(1 for a in accounts if a["confidence"] == g)
-        for g in ("confirmed", "likely", "candidate")
-    }
-    ok_mods = sum(
-        1 for m in case["modules"].values() for v in m.values() if v["status"] == "OK"
-    )
-    rows = []
-    for a in accounts:
-        url = (a["urls"] or [""])[0]
-        link = (
-            f'<a href="{_e(url)}" rel="noreferrer noopener" target="_blank">{_e(url)}</a>'
-            if url.startswith("http")
-            else _e(url)
+    strong, weak, signups = _split_accounts(rep)
+    facts = rep.get("exposure_summary") or {}
+    name = _name(rep)
+    sections: list[tuple[str, str, int, str]] = []  # id, title, count, body
+
+    def table(head, rows):
+        cells = "".join(
+            f"<th{' class=n' if h in ('Records', 'Stolen logins') else ''}>{h}</th>"
+            for h in head
         )
-        flags = (
-            " · <span class='bad'>underground</span>" if a.get("underground") else ""
-        ) + (" · same avatar" if a.get("avatar_match") else "")
-        rows.append(
-            f"<tr><td><span class='pill {a['confidence']}'>{a['confidence']}</span> {a['score']}</td>"
-            f"<td>{_e(a['platform'])}{flags}</td><td>{_e(a['handle'])}</td><td>{_e(', '.join(a['sources']))}</td><td>{link}</td></tr>"
+        return (
+            f"<div class='wrap'><table><thead><tr>{cells}</tr></thead>"
+            f"<tbody>{''.join(f'<tr data-row>{r}</tr>' for r in rows)}</tbody></table></div>"
         )
-    ident = []
-    for key in (
-        "name",
-        "email",
-        "phone",
-        "username",
-        "location",
-        "organization",
-        "wallet",
-        "url",
-    ):
-        for r in (rep.get("identity", {}).get(key) or [])[:12]:
-            ident.append(
-                f"<tr><td>{key}</td><td>{_e(r['value'])}</td><td>{r['score']}</td><td>{_e(', '.join(r['sources']))}</td></tr>"
+
+    def add(sid, title, rows, body, note=""):
+        if not rows:
+            return
+        search = (
+            f"<input type='search' hidden data-for='{sid}' placeholder='Filter this list' "
+            f"aria-label='Filter {_e(title.lower())}'>"
+            if len(rows) > 15
+            else ""
+        )
+        note = f"<p class='note'>{_e(note)}</p>" if note else ""
+        sections.append((sid, title, len(rows), note + search + body))
+
+    signup_text = _signup_text(signups)
+
+    def chips(rows, text):
+        return (
+            "<ul class='chips'>"
+            + "".join(
+                f"<li data-row class='{a['confidence']}' title='{_e(', '.join(a['sources']))}'>"
+                f"{_a((a['urls'] or [''])[0], text(a))}</li>"
+                for a in rows
             )
-    expo = "".join(
-        f"<tr><td class='bad'>{_e(r['source'])}</td><td>{_e(', '.join(r['selectors']))}</td></tr>"
-        for r in rep.get("exposure", [])
+            + "</ul>"
+        )
+
+    rows = []
+    for a in strong:
+        flags = "<small class='bad'>underground forum</small>" * bool(
+            a.get("underground")
+        ) + "<small>same profile picture</small>" * bool(a.get("avatar_match"))
+        rows.append(
+            f"<td><span class='grade {a['confidence']}'>{a['confidence']}</span>"
+            f"<small>{_plural(a['score'], 'source')}</small></td>"
+            f"<td>{_e(a['platform'])}{flags}</td><td class='w'>{_e(a['handle'])}</td>"
+            f"<td>{_e(', '.join(a['sources']))}</td><td>{_a((a['urls'] or [''])[0])}</td>"
+        )
+    add(
+        "accounts",
+        "Accounts",
+        rows,
+        table(["Confidence", "Platform", "Handle", "Found by", "Link"], rows),
+        _CONFIDENCE,
     )
-    avatars = "".join(
-        "<tr><td class='thumbs'>"
+    add(
+        "leads",
+        "Single-source hits",
+        weak,
+        chips(weak, lambda a: f"{a['platform']} · {a['handle']}"),
+        "Each reported by one source only: leads to verify, not findings.",
+    )
+    add(
+        "registrations",
+        "E-mail registrations",
+        signups,
+        chips(signups, signup_text),
+        "Sites that answered that the address has an account there. "
+        "Green: two scanners agree. Blue: one scanner.",
+    )
+
+    recovery = [
+        f"<td>{_e(r['site'])}</td><td>{_e(r['kind'])}</td><td>{_e(r['value'])}</td><td>{_e(r['selector'])}</td>"
+        for r in rep.get("recovery") or []
+    ]
+    add(
+        "recovery",
+        "Recovery hints",
+        recovery,
+        table(["Site", "Kind", "Masked value", "Selector"], recovery),
+    )
+
+    rows = []
+    for key, title in (
+        ("name", "Name"),
+        ("email", "E-mail"),
+        ("phone", "Phone"),
+        ("username", "Username"),
+        ("location", "Location"),
+        ("organization", "Organisation"),
+        ("wallet", "Wallet"),
+        ("url", "Website"),
+        ("bio", "Bio"),
+    ):
+        for r in (rep.get("identity", {}).get(key) or [])[:20]:
+            doubt = (
+                "<small>does not look like a name</small>" if r.get("doubtful") else ""
+            )
+            rows.append(
+                f"<td>{title}</td><td class='w'>{_e(r['value'])}{doubt}</td><td>{_e(', '.join(r['sources']))}</td>"
+            )
+    add("identity", "Identity", rows, table(["Type", "Value", "Reported by"], rows))
+
+    rows = [
+        "<td class='thumbs'>"
         + "".join(
             f'<img src="{_e(p)}" alt="" loading="lazy" referrerpolicy="no-referrer">'
             for p in m["pictures"][:6]
+            if str(p).startswith(("http://", "https://"))
         )
-        + f"</td><td>{_e(' = '.join(f'{p}/{h}' for p, h in m['accounts']))}</td><td>{m['distance']}/64</td></tr>"
+        + f"</td><td>{_e(' = '.join(f'{p}/{h}' for p, h in m['accounts']))}</td><td>{m['distance']}/64</td>"
         for m in rep.get("avatar_matches", [])
+    ]
+    add(
+        "avatars",
+        "Same profile picture",
+        rows,
+        table(["Pictures", "Accounts", "Hash distance"], rows),
     )
-    timeline = "".join(
-        f"<tr><td>{_e(str(e.get('date'))[:19])}</td><td>{_e(e.get('module'))}</td><td>{_e(e.get('action'))}</td></tr>"
-        for e in case["timeline"][-200:]
+
+    # the selector column only says something when there are several
+    many = len({x for b in rep.get("breaches") or [] for x in b["selectors"]}) > 1
+    rows = [
+        f"<td>{_e(b['name'])}<small>{_e(b['industry'])}</small></td><td class='d'>{_e(_date(b['date']))}</td>"
+        f"<td class='n'>{format(b['records'], ',') if b['records'] else '—'}</td><td>"
+        + (
+            "".join(
+                f"<span class='tag{' bad' if exposure.is_sensitive(d) else ''}'>{_e(d)}</span>"
+                for d in b["data"]
+            )
+            or "not stated"
+        )
+        + "</td>"
+        + (f"<td>{_e(', '.join(b['selectors']))}</td>" if many else "")
+        for b in rep.get("breaches") or []
+    ]
+    add(
+        "breaches",
+        "Data breaches",
+        rows,
+        table(
+            ["Breach", "Date", "Records", "Exposed data"] + ["Selector"] * many, rows
+        ),
+        "Newest first. Red marks data that opens accounts or allows impersonation.",
     )
-    status = "".join(
-        f"<tr><td>{_e(m)}</td><td>{_e(p)}</td><td class='{'confirmed' if v['status'] == 'OK' else 'bad' if v['status'] == 'Fail' else 'candidate'}'>"
-        f"{v['status']}</td><td>{_e(v['reason'])}</td></tr>"
+    infected = [
+        f"<td class='d'>{_e(c['date'] or '—')}</td><td>{_e(c['computer'] or '—')}</td><td>{_e(c['system'] or '—')}</td>"
+        f"<td>{_e(c['ip'] or '—')}</td><td class='n'>{c['services']}</td><td>{_e(c['selector'])}</td>"
+        for c in rep.get("stealers") or []
+    ]
+    add(
+        "infostealers",
+        "Infostealer infections",
+        infected,
+        table(
+            ["Date", "Computer", "System", "IP address", "Stolen logins", "Selector"],
+            infected,
+        ),
+        "Computers infected by malware that stole saved logins including this selector.",
+    )
+    other = [
+        f"<td class='bad'>{_e(r['source'])}</td><td>{_e(', '.join(r['selectors']))}</td>"
+        for r in rep.get("exposure", [])
+        if not (r["source"] == "leaks" and rep.get("breaches"))
+        and not (r["source"] == "hudsonrock" and infected)
+    ]
+    add("exposure", "Other exposure", other, table(["Source", "Selectors"], other))
+
+    rows = [
+        f"<td>{_e(p.get('name') or '—')}</td><td>{_e(p.get('kind'))}</td><td>"
+        + _a(
+            f"https://www.openstreetmap.org/?mlat={p['lat']}&mlon={p['lng']}#map=12/{p['lat']}/{p['lng']}",
+            f"{float(p['lat']):.4f}, {float(p['lng']):.4f}",
+        )
+        + f"</td><td>{_e(p.get('source'))}</td>"
+        for p in case.get("places") or []
+        if p.get("lat") is not None
+    ]
+    add(
+        "places",
+        "Places",
+        rows,
+        table(["Place", "Kind", "Map", "Source"], rows),
+    )
+
+    rows = [
+        f"<td class='d'>{_e(e['date'])}</td><td>{_e(e['module'])}</td><td>{_e(e['action'])}"
+        + (f"<small>{_e(e['detail'][:300])}</small>" if e["detail"] else "")
+        + "</td>"
+        for e in _events(case)[:500]
+    ]
+    add(
+        "timeline",
+        "Timeline",
+        rows,
+        table(["Date (UTC)", "Module", "Event"], rows),
+        "Newest first. Breaches are listed in their own section.",
+    )
+
+    checked = [
+        f"<td>{_e(m)}</td><td>{_e(p)}</td><td class='{ {'OK': 'confirmed', 'Fail': 'bad'}.get(v['status'], 'candidate') }'>"
+        f"{_e(v['status'])}</td><td>{_e(v['reason'])}</td>"
         for m, params in sorted(case["modules"].items())
         for p, v in params.items()
+    ]
+    answered = sum(
+        1 for m in case["modules"].values() for v in m.values() if v["status"] == "OK"
     )
 
-    def table(head, body):
-        if not body:
-            return "<p class='meta'>—</p>"
-        return f"<div class='wrap'><table><tr>{''.join(f'<th>{h}</th>' for h in head)}</tr>{body}</table></div>"
+    def card(n, label, cls=""):
+        return f'<div class="card"><b{cls}>{n:,}</b>{label}</div>'
 
+    def alarm(n):
+        return ' class="bad"' if n else ""
+
+    confirmed = sum(a["confidence"] == "confirmed" for a in strong)
+    n_breach = facts.get("breaches", 0)
+    n_stealer = facts.get("infected_computers", 0)
+    cards = (
+        card(len(strong) + len(weak), "accounts")
+        + card(confirmed, "confirmed")
+        + card(len(signups), "e-mail registrations")
+        + card(n_breach, "data breaches", alarm(n_breach))
+        + card(n_stealer, "infected computers", alarm(n_stealer))
+        + card(answered, f"of {len(checked)} checks answered")
+    )
+    logo = _logo_path()
+    mark = ""
+    if logo:
+        with open(logo, "rb") as fh:
+            data = base64.b64encode(fh.read()).decode()
+        mark = f'<img src="data:image/png;base64,{data}" alt="OSINTToys">'
+    nav = "".join(f'<a href="#{i}">{t} <b>{n}</b></a>' for i, t, n, _ in sections)
+    body = "".join(
+        f'<section id="{i}"><h2>{t} <b>{n}</b></h2>{b}</section>'
+        for i, t, n, b in sections
+    )
+    who = f"Reported name: {_e(name['value'])} · " if name else ""
     doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>OSINTToys case: {_e(case["target"])}</title>
-<style>{_CSS}</style></head><body><main>
-<h1>Identity investigation: {_e(case["target"])}</h1>
-<div class="meta">Generated {_e(case["generated"])} · {_e(case["tool"])}<br>Evidence SHA-256: {case["evidence_sha256"]}</div>
-<h2>Summary</h2><div class="cards">
-<div class="card"><b class="confirmed">{counts["confirmed"]}</b>confirmed accounts</div>
-<div class="card"><b class="likely">{counts["likely"]}</b>likely accounts</div>
-<div class="card"><b>{counts["candidate"]}</b>candidates</div>
-<div class="card"><b>{ok_mods}</b>sources with data</div>
-<div class="card"><b class="bad">{len(rep.get("exposure", []))}</b>exposure sources</div>
-<div class="card"><b>{len(rep.get("avatar_matches", []))}</b>avatar matches</div></div>
-<h2>Accounts</h2>{table(["Confidence", "Platform", "Handle", "Sources", "URL"], "".join(rows))}
-<h2>Identity attributes</h2>{table(["Type", "Value", "Score", "Sources"], "".join(ident))}
-<h2>Same profile picture</h2>{table(["Pictures", "Accounts", "Distance"], avatars)}
-<h2>Exposure</h2>{table(["Source", "Selectors"], expo)}
-<h2>Timeline</h2>{table(["Date", "Module", "Event"], timeline)}
-<h2>Module status</h2>{table(["Module", "Selector", "Status", "Detail"], status)}
-</main></body></html>"""
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
+<title>OSINTToys case: {_e(case["target"])}</title><style>{_CSS}</style></head><body>
+<header><div class="in">{mark}<div><p class="kind">Identity investigation report</p><h1>{_e(case["target"])}</h1>
+<p>{who}Case {_e(case["evidence_sha256"][:12].upper())} · {_e(_date(case["generated"]))} UTC</p></div></div></header>
+<nav aria-label="Sections"><div class="in">{nav}<a href="#checked">Sources checked <b>{len(checked)}</b></a></div></nav>
+<main class="in"><div class="cards">{cards}</div>
+<ul class="sum">{"".join(f"<li>{_e(x)}</li>" for x in _findings(case))}</ul>
+{body}
+<details id="checked"><summary>Sources checked</summary>{table(["Module", "Selector", "Status", "Detail"], checked)}</details>
+</main><footer><div class="in"><strong>Powered by OSINT Community</strong> · #OSINTforGood · Made with {_e(case["tool"])}<br>
+Evidence SHA-256: {case["evidence_sha256"]}. The hash covers every raw module result; keep the JSON export to verify it. Public sources only.
+</div></footer><script>{_JS}</script></body></html>"""
     return doc.encode()
 
 
@@ -435,16 +847,16 @@ def _pdf_fonts() -> dict:
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
 
-    if _PDF_FONTS["regular"] == "VE-Sans":
+    if _PDF_FONTS["regular"] == "OT-Sans":
         return _PDF_FONTS
     here = Path(__file__).resolve().parent / "fonts"
     try:
-        pdfmetrics.registerFont(TTFont("VE-Sans", str(here / "DejaVuSans.ttf")))
+        pdfmetrics.registerFont(TTFont("OT-Sans", str(here / "DejaVuSans.ttf")))
         pdfmetrics.registerFont(
-            TTFont("VE-Sans-Bold", str(here / "DejaVuSans-Bold.ttf"))
+            TTFont("OT-Sans-Bold", str(here / "DejaVuSans-Bold.ttf"))
         )
-        pdfmetrics.registerFontFamily("VE-Sans", normal="VE-Sans", bold="VE-Sans-Bold")
-        _PDF_FONTS.update(regular="VE-Sans", bold="VE-Sans-Bold")
+        pdfmetrics.registerFontFamily("OT-Sans", normal="OT-Sans", bold="OT-Sans-Bold")
+        _PDF_FONTS.update(regular="OT-Sans", bold="OT-Sans-Bold")
     except Exception:  # fonts missing: core fonts still render ASCII
         pass
     return _PDF_FONTS
@@ -535,9 +947,9 @@ def to_pdf(case: dict) -> bytes:
 
     rep = case.get("report") or {}
     target = str(case.get("target", ""))
-    accounts = rep.get("accounts", []) or []
+    strong, weak, signups = _split_accounts(rep)
     identity = rep.get("identity", {}) or {}
-    grades = {g: sum(1 for a in accounts if a.get("confidence") == g) for g in GRADE}
+    facts = rep.get("exposure_summary") or {}
     modules = case.get("modules", {}) or {}
     status_rows = [
         (m, p, info.get("status", ""), info.get("reason", ""))
@@ -546,8 +958,7 @@ def to_pdf(case: dict) -> bytes:
     ]
     ok_n = sum(1 for r in status_rows if r[2] == "OK")
     case_id = str(case.get("evidence_sha256", ""))[:12].upper()
-    names = identity.get("name") or []
-    subject = names[0]["value"] if names else target
+    name = _name(rep)
     logo = _logo_path()
 
     def P(text, style=cell):
@@ -624,7 +1035,7 @@ def to_pdf(case: dict) -> bytes:
             self.drawString(
                 M,
                 8.5 * mm,
-                f"OSINTToys · #OSINTforGood · Identity investigation report · Case {case_id} · Confidential",
+                f"Powered by OSINT Community · #OSINTforGood · Case {case_id} · Confidential",
             )
             self.drawRightString(W - M, 8.5 * mm, f"Page {n} of {total}")
             if n > 1:
@@ -655,12 +1066,23 @@ def to_pdf(case: dict) -> bytes:
         c.setFont(BOLD, 9)
         c.drawString(x, H - 18 * mm, "IDENTITY INVESTIGATION REPORT")
         c.setFillColor(colors.white)
-        c.setFont(BOLD, 22)
-        title = subject if len(subject) <= 34 else subject[:33] + "…"
+        size, room = 22, W - M - x
+        while size > 11 and c.stringWidth(target, BOLD, size) > room:
+            size -= 1
+        title = target
+        while c.stringWidth(title, BOLD, size) > room:
+            title = title[:-2] + "…"
+        c.setFont(BOLD, size)
         c.drawString(x, H - 29 * mm, title)
         c.setFont(REG, 9.5)
         c.setFillColor(colors.HexColor("#d9d2c6"))
-        c.drawString(x, H - 37 * mm, f"Target: {target[:70]}")
+        c.drawString(
+            x,
+            H - 37 * mm,
+            f"Reported name: {name['value'][:50]}"
+            if name
+            else "Reported name: none found",
+        )
         c.drawString(
             x,
             H - 43 * mm,
@@ -679,13 +1101,12 @@ def to_pdf(case: dict) -> bytes:
     def kpi(n, label):
         return [Paragraph(str(n), kpi_n), Paragraph(_e(label).upper(), kpi_l)]
 
-    ids = identity
     figures = [
-        kpi(len(accounts), "accounts"),
-        kpi(grades["confirmed"], "confirmed"),
-        kpi(grades["likely"], "likely"),
-        kpi(len(ids.get("email") or []), "e-mails"),
-        kpi(len(ids.get("phone") or []), "phones"),
+        kpi(len(strong) + len(weak), "accounts"),
+        kpi(sum(a["confidence"] == "confirmed" for a in strong), "confirmed"),
+        kpi(len(signups), "registrations"),
+        kpi(facts.get("breaches", 0), "breaches"),
+        kpi(facts.get("infected_computers", 0), "infected PCs"),
         kpi(len(case.get("places") or []), "places"),
     ]
     kt = Table([figures], colWidths=[CW / 6] * 6)
@@ -701,70 +1122,25 @@ def to_pdf(case: dict) -> bytes:
         )
     )
     story += [kt, Spacer(1, 6)]
-    act = case.get("activity") or {}
-    summary = (
-        f"{_e(subject)} — {len(accounts)} accounts were found across the sources checked, "
-        f"{grades['confirmed']} of them confirmed by several independent sources or by the platform itself."
-    )
-    if act.get("estimate"):
-        summary += f" Likely time zone: <b>{_e(act['estimate'])}</b> ({_e(act.get('basis', ''))})."
-    story += [Paragraph(summary, body), Spacer(1, 4)]
-    story.append(
-        Paragraph(
-            "Confidence: <b>confirmed</b> = three or more sources, or the platform's own data; "
-            "<b>likely</b> = two sources or the same profile picture; <b>candidate</b> = one source only "
-            "(a matching username is not proof of identity).",
-            small,
-        )
-    )
+    story += [Paragraph("• " + _e(line), body) for line in _findings(case)]
+    story += [Spacer(1, 4), Paragraph(_e(_CONFIDENCE), small)]
 
-    # --- accounts -------------------------------------------------------------
-    acc_rows = []
-    strong = [
-        a
-        for a in accounts
-        if a.get("confidence") in ("confirmed", "likely") or a.get("underground")
-    ]
-    weak = [a for a in accounts if a not in strong]
-    for a in strong:
-        g = a.get("confidence", "candidate")
-        badge = Paragraph(
-            f'<font color="{GRADE.get(g, MUTED).hexval().replace("0x", "#")}"><b>{_e(g)}</b></font>'
-            f'<br/><font size="6.8" color="#5f6f7b">{a.get("score", 0)} source(s)</font>',
-            cell,
-        )
-        url = (a.get("urls") or [""])[0]
-        plat = a.get("platform", "")
-        if a.get("underground"):
-            plat += " ⚠"
-        acc_rows.append(
-            [
-                badge,
-                P(plat),
-                P(a.get("handle", "")),
-                P(", ".join(a.get("sources", []))),
-                link(url),
-            ]
-        )
-    story += section(
-        "Accounts",
-        table(
-            ["Confidence", "Platform", "Handle", "Found by", "Link"],
-            acc_rows,
-            [24, 32, 32, 40, 50],
-            empty="No account is supported by more than one source.",
-        ),
-    )
-    if weak:
-        # single-source hits: compact, three per row
+    def grid(items, columns=3):
+        """Compact cells, several per row (``items``: text, url, grade)."""
         cells = []
-        for a in weak:
-            url = (a.get("urls") or [""])[0]
-            txt = f"{a.get('platform', '')} · {a.get('handle', '')}"
-            cells.append(link(url, txt) if str(url).startswith("http") else P(txt))
-        rows = [cells[i : i + 3] for i in range(0, len(cells), 3)]
-        rows[-1] += [P("")] * (3 - len(rows[-1]))
-        t = Table(rows, colWidths=[CW / 3] * 3)
+        for text, url, g in items:
+            dot = (
+                f'<font color="{GRADE[g].hexval().replace("0x", "#")}">●</font> '
+                if g in GRADE
+                else ""
+            )
+            label = _e(text)
+            if str(url).startswith(("http://", "https://")):
+                label = f'<link href="{html.escape(url, quote=True)}" color="#1f6fb8">{label}</link>'
+            cells.append(Paragraph(dot + label, cell))
+        rows = [cells[i : i + columns] for i in range(0, len(cells), columns)]
+        rows[-1] += [P("")] * (columns - len(rows[-1]))
+        t = Table(rows, colWidths=[CW / columns] * columns)
         t.setStyle(
             TableStyle(
                 [
@@ -776,6 +1152,39 @@ def to_pdf(case: dict) -> bytes:
                 ]
             )
         )
+        return t
+
+    # --- accounts -------------------------------------------------------------
+    acc_rows = []
+    for a in strong:
+        g = a.get("confidence", "candidate")
+        badge = Paragraph(
+            f'<font color="{GRADE.get(g, MUTED).hexval().replace("0x", "#")}"><b>{_e(g)}</b></font>'
+            f'<br/><font size="6.8" color="#5f6f7b">{_plural(a.get("score", 0), "source")}</font>',
+            cell,
+        )
+        plat = a.get("platform", "")
+        if a.get("underground"):
+            plat += " ⚠"
+        acc_rows.append(
+            [
+                badge,
+                P(plat),
+                P(a.get("handle", "")),
+                P(", ".join(a.get("sources", []))),
+                link((a.get("urls") or [""])[0]),
+            ]
+        )
+    story += section(
+        f"Accounts ({len(strong)})",
+        table(
+            ["Confidence", "Platform", "Handle", "Found by", "Link"],
+            acc_rows,
+            [24, 30, 36, 36, 52],
+            empty="No account is supported by more than one source.",
+        ),
+    )
+    if weak:
         story += section(
             f"Single-source hits ({len(weak)})",
             [
@@ -784,9 +1193,53 @@ def to_pdf(case: dict) -> bytes:
                     small,
                 ),
                 Spacer(1, 4),
-                t,
+                grid(
+                    [
+                        (
+                            f"{a.get('platform', '')} · {a.get('handle', '')}",
+                            (a.get("urls") or [""])[0],
+                            "",
+                        )
+                        for a in weak
+                    ]
+                ),
                 Spacer(1, 6),
             ],
+        )
+    signup_text = _signup_text(signups)
+    if signups:
+        story += section(
+            f"E-mail registrations ({len(signups)})",
+            [
+                Paragraph(
+                    "Sites that answered that the address has an account there. "
+                    f'<font color="{GRADE["confirmed"].hexval().replace("0x", "#")}">●</font> two scanners agree  '
+                    f'<font color="{GRADE["likely"].hexval().replace("0x", "#")}">●</font> one scanner',
+                    small,
+                ),
+                Spacer(1, 4),
+                grid(
+                    [
+                        (signup_text(a), (a["urls"] or [""])[0], a["confidence"])
+                        for a in signups
+                    ],
+                    4 if len({a["handle"] for a in signups}) == 1 else 2,
+                ),
+                Spacer(1, 6),
+            ],
+        )
+    recovery = rep.get("recovery") or []
+    if recovery:
+        story += section(
+            "Recovery hints",
+            table(
+                ["Site", "Kind", "Masked value", "Selector"],
+                [
+                    [P(h["site"]), P(h["kind"]), P(h["value"]), P(h["selector"])]
+                    for h in recovery
+                ],
+                [40, 24, 60, 54],
+            ),
         )
 
     # --- identity -----------------------------------------------------------------
@@ -808,7 +1261,7 @@ def to_pdf(case: dict) -> bytes:
             P(", ".join(r.get("sources", []))),
         ]
         for k in label
-        for r in (identity.get(k) or [])[:12]
+        for r in [x for x in identity.get(k) or [] if not x.get("doubtful")][:12]
     ]
     story += section(
         "Identity attributes",
@@ -829,10 +1282,13 @@ def to_pdf(case: dict) -> bytes:
         for p in (case.get("places") or [])[:40]
         if p.get("lat") is not None
     ]
-    story += section(
-        "Places",
-        table(["Place", "Kind", "Coordinates", "Source"], pl_rows, [60, 30, 46, 42]),
-    )
+    if pl_rows:
+        story += section(
+            "Places",
+            table(
+                ["Place", "Kind", "Coordinates", "Source"], pl_rows, [60, 30, 46, 42]
+            ),
+        )
 
     # --- avatar re-use + exposure ------------------------------------------------------
     av_rows = [
@@ -847,21 +1303,99 @@ def to_pdf(case: dict) -> bytes:
             "Same profile picture",
             table(["Accounts", "Hash distance"], av_rows, [150, 28]),
         )
-    ex_rows = [
+    found = rep.get("breaches") or []
+    if found:
+        shown, rest = found[:40], found[40:]
+
+        def exposed_data(items):
+            return Paragraph(
+                ", ".join(
+                    f'<font color="#b3263e">{_e(d)}</font>'
+                    if exposure.is_sensitive(d)
+                    else _e(d)
+                    for d in items
+                )
+                or "not stated",
+                cell,
+            )
+
+        flow = table(
+            ["Breach", "Date", "Records", "Exposed data"],
+            [
+                [
+                    P(b["name"]),
+                    P(_date(b["date"])),
+                    P(f"{b['records']:,}" if b["records"] else "—"),
+                    exposed_data(b["data"]),
+                ]
+                for b in shown
+            ],
+            [44, 22, 26, 86],
+        )
+        if rest:
+            flow += [
+                Paragraph(
+                    f"{len(rest)} older breaches (details in the HTML and CSV exports): "
+                    + _e(", ".join(f"{b['name']} {b['date'][:4]}" for b in rest)),
+                    small,
+                ),
+                Spacer(1, 6),
+            ]
+        story += section(f"Data breaches ({len(found)})", flow)
+    infected = rep.get("stealers") or []
+    if infected:
+        story += section(
+            f"Infostealer infections ({len(infected)})",
+            table(
+                ["Date", "Computer", "System", "IP address", "Stolen logins"],
+                [
+                    [
+                        P(c["date"] or "—"),
+                        P(c["computer"] or "—"),
+                        P(c["system"] or "—"),
+                        P(c["ip"] or "—"),
+                        P(str(c["services"])),
+                    ]
+                    for c in infected[:40]
+                ],
+                [22, 48, 56, 30, 22],
+            ),
+        )
+    other = [
         [P(r["source"]), P(", ".join(r.get("selectors", [])))]
         for r in rep.get("exposure", [])
+        if not (r["source"] == "leaks" and found)
+        and not (r["source"] == "hudsonrock" and infected)
     ]
-    if ex_rows:
-        story += section("Exposure", table(["Source", "Selectors"], ex_rows, [50, 128]))
+    if other:
+        story += section(
+            "Other exposure", table(["Source", "Selectors"], other, [50, 128])
+        )
 
     # --- timeline ---------------------------------------------------------------------
+    events = _events(case)
     tl_rows = [
-        [P(str(e.get("date", ""))[:19]), P(e.get("module", "")), P(e.get("action", ""))]
-        for e in (case.get("timeline") or [])[-150:]
+        [
+            P(e["date"]),
+            P(e["module"]),
+            Paragraph(
+                _e(e["action"])
+                + (
+                    f'<br/><font size="6.8" color="#5f6f7b">{_e(e["detail"][:160])}</font>'
+                    if e["detail"]
+                    else ""
+                ),
+                cell,
+            ),
+        ]
+        for e in events[:120]
     ]
-    story += section(
-        "Timeline", table(["Date", "Module", "Event"], tl_rows, [34, 26, 118])
-    )
+    if tl_rows:
+        more = f", latest 120 of {len(events)}" if len(events) > 120 else ""
+        story += section(
+            f"Timeline (newest first{more})",
+            table(["Date (UTC)", "Module", "Event"], tl_rows, [32, 26, 120]),
+        )
 
     # --- module status --------------------------------------------------------------
     st_color = {"OK": "#0f8a5f", "Warning": "#a86b00", "Fail": "#b3263e"}

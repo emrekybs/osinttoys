@@ -171,25 +171,25 @@ def test_maigret_success_maps_identity():
 
 
 def test_maigret_crosscheck_linked_profiles():
-    """A GitHub bio linking x.com/emrekybs8 adds that Twitter account."""
+    """A GitHub bio linking x.com/janedoe8 adds that Twitter account."""
     from modules.maigret.maigret_tasks import t_maigret
 
     raw = {
         "GitHub": _maigret_info(
             "GitHub",
-            ids={"bio": "infosec", "twitter": "https://x.com/emrekybs8"},
+            ids={"bio": "infosec", "twitter": "https://x.com/janedoe8"},
             tags=["coding"],
         ),
     }
     with patch("modules.maigret.maigret_tasks._run_maigret", return_value=raw):
-        out = t_maigret("emrekybs", dev_mode=False)
+        out = t_maigret("janedoe", dev_mode=False)
     social = section(out, "profile")[0]["social"]
-    tw = [s for s in social if s["username"] == "emrekybs8"]
-    assert tw and tw[0]["url"] == "https://x.com/emrekybs8"
+    tw = [s for s in social if s["username"] == "janedoe8"]
+    assert tw and tw[0]["url"] == "https://x.com/janedoe8"
     assert tw[0]["linked_from"] == "GitHub"
     tasks = section(out, "tasks")
-    assert {"module": "twitter", "param": "emrekybs8"} in tasks
-    assert {"module": "maigret", "param": "emrekybs8"} in tasks
+    assert {"module": "twitter", "param": "janedoe8"} in tasks
+    assert {"module": "maigret", "param": "janedoe8"} in tasks
     assert section(out, "raw")["crosscheck"][0]["platform"] == "twitter"
 
 
@@ -566,6 +566,8 @@ def test_crossref_correlates_sources():
         "value": "John Doe",
         "sources": ["github", "maigret"],
         "score": 2,
+        "seen": 2,
+        "doubtful": False,
     }
     exposure = section(out, "graphic")[4]["exposure"]
     assert {"source": "hudsonrock", "selectors": ["jd@acme.com"]} in exposure

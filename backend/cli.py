@@ -84,9 +84,9 @@ def _console():
         return None
 
 
-def _say(con, msg: str) -> None:
+def _say(con, msg: str, **kw) -> None:
     if con:
-        con.print(msg)
+        con.print(msg, **kw)
     else:
         import re
 
@@ -239,10 +239,10 @@ def cmd_scan(args) -> int:
         Path(args.output).write_text(
             json.dumps(results, indent=2, ensure_ascii=False, default=str)
         )
-        _say(con, f"\n[bold]Full JSON report:[/] {args.output}")
+        _say(con, f"\n[bold]Full JSON report:[/] {args.output}", soft_wrap=True)
     if args.export:
         for path in _export(results, targets, args.export, Path(args.outdir)):
-            _say(con, f"[bold]Export:[/] {path}")
+            _say(con, f"[bold]Export:[/] {path}", soft_wrap=True)
     return 0
 
 
@@ -292,13 +292,18 @@ def _print_crossref(con, crossrefs: dict) -> None:
             _say(con, "[yellow]No successful module output to correlate.[/]")
             continue
         _say(con, f"[dim]sources: {', '.join(rep['sources_ok'])}[/]")
+        signups = [a for a in rep["accounts"] if a["kind"] == "registration"]
+        profiles = [a for a in rep["accounts"] if a["kind"] == "account"]
         try:
+            from rich import box
+            from rich.markup import escape
             from rich.table import Table
 
-            table = Table(show_header=True, header_style="bold")
-            for col in ("confidence", "platform", "handle", "sources", "url"):
-                table.add_column(col)
-            for acc in rep["accounts"]:
+            table = Table(header_style="bold", box=box.SIMPLE_HEAD)
+            table.add_column("confidence", no_wrap=True)
+            for col in ("platform", "handle", "sources", "url"):
+                table.add_column(col, overflow="fold")
+            for acc in profiles:
                 if acc["confidence"] == "candidate" and not acc["underground"]:
                     continue
                 color = {"confirmed": "green", "likely": "cyan"}.get(
@@ -307,36 +312,72 @@ def _print_crossref(con, crossrefs: dict) -> None:
                 flag = " [red](underground)[/]" if acc["underground"] else ""
                 table.add_row(
                     f"[{color}]{acc['confidence']}[/] ({acc['score']})",
-                    acc["platform"] + flag,
-                    acc["handle"],
+                    escape(acc["platform"]) + flag,
+                    escape(acc["handle"]),
                     ", ".join(acc["sources"]),
-                    (acc["urls"] or [""])[0],
+                    escape((acc["urls"] or [""])[0]),
                 )
             if table.row_count:
                 con.print(table) if con else None
             else:
                 _say(con, "[dim]No account confirmed by more than one source.[/]")
         except Exception:
-            for acc in rep["accounts"]:
+
+            def escape(text):
+                return text
+
+            for acc in profiles:
                 print(acc["confidence"], acc["platform"], acc["handle"], acc["sources"])
-        candidates = sum(1 for a in rep["accounts"] if a["confidence"] == "candidate")
+        candidates = sum(1 for a in profiles if a["confidence"] == "candidate")
         if candidates:
             _say(
                 con,
                 f"[dim]+ {candidates} single-source candidate accounts (see JSON)[/]",
             )
+        if signups:
+            both = sum(1 for a in signups if a["confidence"] == "confirmed")
+            sites = list(dict.fromkeys(a["platform"] for a in signups))
+            names = ", ".join(sites)
+            _say(
+                con,
+                f"[bold]registered[/]   {len(sites)} sites, {both} verified by two "
+                f"scanners: {escape(names)}",
+            )
         for key in ("name", "email", "phone", "location", "organization", "wallet"):
-            rows = rep["identity"].get(key) or []
+            rows = [r for r in rep["identity"].get(key) or [] if not r.get("doubtful")]
             if rows:
                 top = ", ".join(f"{r['value']} ({r['score']})" for r in rows[:4])
-                _say(con, f"[bold]{key:<12}[/] {top}")
+                _say(con, f"[bold]{key:<12}[/] {escape(top)}")
+        for hint in rep.get("recovery") or []:
+            _say(
+                con,
+                f"[bold]recovery[/]     {escape(hint['value'])} ({hint['kind']}, {escape(hint['site'])})",
+            )
         for match in rep.get("avatar_matches", []):
             pairs = " = ".join(f"{p}/{h}" for p, h in match["accounts"])
             _say(
                 con,
                 f"[bold cyan]same avatar[/]  {pairs} [dim](distance {match['distance']}/64)[/]",
             )
+        facts = rep["exposure_summary"]
+        if facts["breaches"]:
+            latest = ", ".join(
+                f"{b['name']} {b['date'][:4]}".strip() for b in rep["breaches"][:5]
+            )
+            _say(
+                con,
+                f"[bold red]breaches[/]     {facts['breaches']} "
+                f"({facts['with_passwords']} with passwords), latest: {escape(latest)}",
+            )
+        if facts["infected_computers"]:
+            _say(
+                con,
+                f"[bold red]infostealer[/]  {facts['infected_computers']} infected computers, "
+                f"last {facts['last_infection'] or 'date unknown'}",
+            )
         for row in rep["exposure"]:
+            if row["source"] in ("leaks", "hudsonrock"):
+                continue
             _say(
                 con,
                 f"[bold red]exposure[/]     {row['source']}: {', '.join(row['selectors'])}",

@@ -1,8 +1,7 @@
 # Credits
 
-OSINTToys — design, identity modules, cross analysis, web
-UI and packaging: Emre Kybs ([GitHub](https://github.com/emrekybs)).
-Powered by OSINT Community. #OSINTforGood
+OSINTToys is developed by [OSINT Community](https://github.com/osintcommunity).
+#OSINTforGood
 
 OSINTToys is a modified work of a GPL-3.0 project; see NOTICE for the
 original copyright.
@@ -20,7 +19,7 @@ OSINTToys wraps these open-source tools — all credit to their authors:
 
 ## Identity sources
 
-- [SOCMIntelligence](https://github.com/emrekybs/SOCMIntelligence) — Emre Kybs (Telegram, Gravatar, Steam, Bluesky, Hacker News, Stack Exchange, Kick, Snapchat, Wayback collectors)
+- SOCMIntelligence — OSINT Community (Telegram, Gravatar, Steam, Bluesky, Hacker News, Stack Exchange, Kick, Snapchat, Wayback collectors)
 - [WhatsMyName](https://github.com/WebBreacher/WhatsMyName) — Micah Hoffman / WebBreacher, dataset licensed CC BY-SA 4.0 (bundled as `modules/whatsmyname/wmn-data.json`)
 - [ignorant](https://github.com/megadose/ignorant) — megadose (GPLv3)
 - [phonenumbers](https://github.com/daviddrysdale/python-phonenumbers) — Google libphonenumber port (Apache 2.0)

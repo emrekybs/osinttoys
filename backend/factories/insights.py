@@ -175,6 +175,8 @@ def activity(collected: dict[tuple[str, str], list]) -> dict:
     per_source: Counter = Counter()
     commit_tz: Counter = Counter()
     for (module, _param), result in collected.items():
+        if module in ("leaks", "leaklookup", "hudsonrock"):
+            continue  # when others acted, not when the person was awake
         for ev in _section(result, "timeline") or []:
             if not isinstance(ev, dict):
                 continue

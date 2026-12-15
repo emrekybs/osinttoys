@@ -68,14 +68,21 @@ exposed.
 2. The matching sources run in parallel.
 3. New leads, such as an e-mail in a commit or a linked account, are searched too,
    up to two steps deep.
-4. Results are cross-checked: an account seen by several sources is marked
-   confirmed, the rest stay unconfirmed.
+4. Results are cross-checked: an account is confirmed when three independent
+   sources or the platform itself report it, likely with two, and a candidate
+   with one.
 
 **Relationship graph** (fictional person)
 
 <p align="center"><img src="imgs/osinttoys-graph.png" alt="Relationship graph"></p>
 
-Cases can be exported as PDF, HTML, STIX 2.1, GraphML, CSV or JSON.
+**Report** (fictional person)
+
+<p align="center"><img src="imgs/osinttoys-report.png" alt="HTML report of a fictional case"></p>
+
+Cases can be exported as PDF, HTML, STIX 2.1, GraphML, CSV or JSON. The PDF and
+HTML reports list the accounts, the sites an e-mail is registered on, every breach
+with the data it exposed, infostealer infections, places and a timeline.
 
 ## API keys
 

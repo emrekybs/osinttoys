@@ -32,10 +32,10 @@ def test_url_path_words_are_not_pivots(word):
 @pytest.mark.parametrize(
     ("url", "hit"),
     [
-        ("https://x.com/emrekybs8", ("twitter", "emrekybs8")),
+        ("https://x.com/janedoe8", ("twitter", "janedoe8")),
         ("twitter.com/@abc_1", ("twitter", "abc_1")),
         ("https://www.instagram.com/reel/Cx1", None),
-        ("https://github.com/emrekybs", ("github", "emrekybs")),
+        ("https://github.com/janedoe", ("github", "janedoe")),
         ("https://github.com/features", None),
         ("https://www.reddit.com/user/spez/", ("reddit", "spez")),
         ("https://news.ycombinator.com/user?id=pg", ("hackernews", "pg")),
@@ -48,8 +48,8 @@ def test_profile_from_url(url, hit):
 
 
 def test_profiles_in_text():
-    text = "Me: https://x.com/emrekybs8 · code github.com/emrekybs"
-    assert profiles_in([text]) == [("twitter", "emrekybs8"), ("github", "emrekybs")]
+    text = "Me: https://x.com/janedoe8 · code github.com/janedoe"
+    assert profiles_in([text]) == [("twitter", "janedoe8"), ("github", "janedoe")]
 
 
 def test_crosslinked_parse_rejects_other_companies():

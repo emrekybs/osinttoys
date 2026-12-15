@@ -413,7 +413,8 @@
         };
         if (typeof entry.name === "string" && entry.name.trim()) {
           var nm = fact("name", entry.name);
-          if (nm) subjectNames[nm.id] = (subjectNames[nm.id] || 0) + 1;
+          // markup, links, handles and numbers are not a person's name
+          if (nm && !/[<>{}\[\]|\\/=@#$%^*_~;:"0-9]/.test(nm.label)) subjectNames[nm.id] = (subjectNames[nm.id] || 0) + 1;
         }
         if (typeof entry.organization === "string") fact("org", entry.organization);
         else if (Array.isArray(entry.organization)) entry.organization.forEach(function (o) { if (o && o.name) fact("org", o.name); });
@@ -474,7 +475,7 @@
           .filter(function (id) { return nodes[id]; });
         for (var i = 1; i < acc.length; i++) edge(acc[0], acc[i], "avatar", "crossref", { distance: m.distance });
       });
-      var names = (xr.identity && xr.identity.name) || [];
+      var names = ((xr.identity && xr.identity.name) || []).filter(function (n) { return !n.doubtful; });
       if (names[0] && names[0].value) subjectNames["name:" + String(names[0].value).toLowerCase().replace(/\s+/g, " ")] = 1e6;
     }
 

@@ -85,11 +85,18 @@ def parse_results(html: str) -> list[dict]:
                 "title": a.get_text(" ", strip=True) if a else onion_match.group(0),
                 "url": url,
                 "onion": onion_match.group(0).lower(),
-                "description": desc.get_text(" ", strip=True)[:300] if desc else "",
+                "description": desc.get_text(" ", strip=True) if desc else "",
                 "last_seen": last_seen,
             }
         )
     return out
+
+
+def mentions(query: str, hit: dict) -> bool:
+    """Ahmia matches loosely (any word); keep hits that name the selector."""
+    text = f"{hit['title']} {hit['url']} {hit['description']}".lower()
+    q = re.escape(query.lower())
+    return bool(re.search(rf"(?<![a-z0-9]){q}(?![a-z0-9])", text))
 
 
 def search(query: str, tor: bool = False) -> list[dict]:
@@ -134,6 +141,14 @@ def p_ahmia(param):
         hits = search(query, tor=True)
     if not hits:
         raise Exception("warn: No Ahmia results")
+    loose = len(hits)
+    hits = [h for h in hits if mentions(query, h)]
+    if not hits:
+        raise Exception(
+            f"warn: No onion page names '{query}' ({loose} loosely related results dropped)"
+        )
+    for hit in hits:
+        hit["description"] = hit["description"][:300]
 
     gather = [
         root_node("Ahmia", query, "fas fa-user-secret", f"{len(hits)} onion results")

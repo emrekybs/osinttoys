@@ -10,7 +10,8 @@ GitSniff/GitHub, handles found by maigret...), then:
   (maigret, user-scanner, dark-sherlock, sherlock-like modules, social
   modules...) by ``(platform, handle)``, counts how many *independent* sources
   confirm it and grades it ``confirmed / likely / candidate`` (user-scanner's
-  own metadata rating is honoured).
+  own metadata rating is honoured).  Sites that merely answered "this e-mail is
+  registered" are marked ``kind: registration``; profiles are ``kind: account``.
 * **identity**   — names, e-mails, locations, organisations and photos voted by
   source, so the most corroborated value of each attribute surfaces first.
 * **exposure**   — which discovered e-mails / handles also show up in leak,
@@ -32,7 +33,7 @@ import time
 from collections import defaultdict
 
 from celery.utils.log import get_task_logger
-from factories import chain, insights, result_cache
+from factories import chain, exposure, insights, result_cache
 from factories.avatar import match_avatars
 from factories.chain import company_from_domain, is_email
 from factories.identity import selector_type
@@ -103,6 +104,11 @@ EXPOSURE_SOURCES = {
     "darkweb",
 }
 
+# Scanners that only say "this address is registered here"
+REGISTRATION_SOURCES = {"holehe", "userscanner", "socialscan", "emailreg"}
+# Views built from other modules' results: they confirm nothing by themselves
+DERIVED_SOURCES = {"emailreg"}
+
 _GRADES = ("confirmed", "likely", "candidate")
 _PLATFORM_ALIASES = {
     "x": "twitter",
@@ -163,6 +169,63 @@ def grade(sources: set[str], hint: str | None = None) -> str:
     if n == 2 or hint == "likely":
         return "likely"
     return "candidate"
+
+
+def independent(sources: set[str]) -> set[str]:
+    """Sources that looked for themselves (``emailreg`` repeats holehe and
+    user-scanner, so it only counts when it stands alone)."""
+    return (sources - DERIVED_SOURCES) or sources
+
+
+def grade_registration(sources: set[str], hint: str | None = None) -> str:
+    """Two scanners agreeing is as good as it gets for a sign-up check."""
+    if hint == "conflicting":
+        return "candidate"
+    return "confirmed" if len(sources) >= 2 else "likely"
+
+
+def doubtful_name(value: str) -> bool:
+    """True for "names" no person has: markup, links, handles, numbers."""
+    v = value.strip()
+    return (
+        not 2 <= len(v) <= 60
+        or bool(re.search(r"[<>{}\[\]|\\/=@#$%^*_~;:\"0-9]|\bwww\b", v))
+        or len(v.split()) > 6
+        or sum(c.isalpha() for c in v) < 2
+    )
+
+
+def _name_rows(values: dict[str, set[str]], seen: dict[str, int]) -> list[dict]:
+    """Merge spellings ("john doe", "JohnDoe"), best supported first."""
+    groups: dict[str, list[str]] = defaultdict(list)
+    for v in values:
+        groups["".join(v.split()).casefold()].append(v)
+    rows = []
+    for spellings in groups.values():
+        best = max(
+            spellings,
+            key=lambda v: (len(v.split()), v == v.title(), len(values[v]), v),
+        )
+        sources = set().union(*(values[v] for v in spellings))
+        rows.append(
+            {
+                "value": best,
+                "sources": sorted(sources),
+                "score": len(sources),
+                "seen": sum(seen[v] for v in spellings),
+                "doubtful": doubtful_name(best),
+            }
+        )
+    rows.sort(key=lambda r: (r["doubtful"], -r["score"], -r["seen"], r["value"]))
+    return rows
+
+
+def best_name(report: dict) -> dict | None:
+    """The best supported believable name in a correlation report."""
+    for row in (report.get("identity") or {}).get("name") or []:
+        if not doubtful_name(str(row.get("value") or "")):
+            return row
+    return None
 
 
 def _userscanner_hints(result) -> dict[tuple[str, str], str]:
@@ -274,10 +337,11 @@ def collect(param: str, wait: float) -> dict[tuple[str, str], list]:
 def correlate(param: str, collected: dict[tuple[str, str], list]) -> dict:
     accounts: dict[tuple[str, str], dict] = {}
     identity: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    name_seen: dict[str, int] = defaultdict(int)
     photos: dict[str, set[str]] = defaultdict(set)
     photo_items: list[dict] = []
     hints: dict[tuple[str, str], str] = {}
-    exposure: dict[str, set[str]] = defaultdict(set)
+    exposed: dict[str, set[str]] = defaultdict(set)
     sources_ok, sources_err = set(), set()
     employees: list[dict] = []
 
@@ -292,7 +356,7 @@ def correlate(param: str, collected: dict[tuple[str, str], list]) -> dict:
             raw = section(res, "raw")
             empty_darkweb = module == "darkweb" and not raw  # darkweb: no hits
             if not empty_darkweb:
-                exposure[module].add(str(mparam).lower())
+                exposed[module].add(str(mparam).lower())
         if module == "crosslinked":
             for item in section(res, "graphic") or []:
                 if isinstance(item, dict) and isinstance(item.get("lists"), list):
@@ -319,8 +383,10 @@ def correlate(param: str, collected: dict[tuple[str, str], list]) -> dict:
                     },
                 )
                 acc["sources"].add(module)
-                if social.get("url"):
-                    acc["urls"].add(str(social["url"]))
+                # holehe says "Not Determined" when a site has no profile page
+                url = str(social.get("url") or "")
+                if url.startswith(("http://", "https://")):
+                    acc["urls"].add(url)
             for wallet in (
                 entry.get("wallet") or []
                 if isinstance(entry.get("wallet"), list)
@@ -341,6 +407,8 @@ def correlate(param: str, collected: dict[tuple[str, str], list]) -> dict:
                 value = entry.get(key)
                 if isinstance(value, str) and value.strip() and module != "crosslinked":
                     identity[key][value.strip()].add(module)
+                    if key == "name":
+                        name_seen[value.strip()] += 1
                 elif key == "organization" and isinstance(value, list):
                     for org in value:
                         if isinstance(org, dict) and org.get("name"):
@@ -370,16 +438,25 @@ def correlate(param: str, collected: dict[tuple[str, str], list]) -> dict:
     account_rows = []
     for (platform, handle), acc in accounts.items():
         avatar = (platform, handle) in avatar_accounts
-        g = grade(acc["sources"], hints.get((platform, handle)))
+        sources = independent(acc["sources"])
+        hint = hints.get((platform, handle))
+        registration = is_email(handle) and sources <= REGISTRATION_SOURCES
+        if registration:
+            g = grade_registration(sources, hint)
+        else:
+            if platform in {norm_platform(s) for s in sources}:
+                hint = "confirmed"  # the platform's own data
+            g = grade(sources, hint)
         if avatar and g == "candidate":
             g = "likely"  # same picture as another account of the target
         account_rows.append(
             {
                 "platform": acc["platform"],
                 "handle": handle,
+                "kind": "registration" if registration else "account",
                 "urls": sorted(acc["urls"]),
-                "sources": sorted(acc["sources"]),
-                "score": len(acc["sources"]),
+                "sources": sorted(sources),
+                "score": len(sources),
                 "confidence": g,
                 "icon": acc["icon"],
                 "underground": "darksherlock" in acc["sources"],
@@ -401,6 +478,8 @@ def correlate(param: str, collected: dict[tuple[str, str], list]) -> dict:
         )
         for key, values in identity.items()
     }
+    if identity.get("name"):
+        identity_rows["name"] = _name_rows(identity["name"], name_seen)
 
     # --- handle reuse ------------------------------------------------------
     reuse: dict[str, set[str]] = defaultdict(set)
@@ -414,8 +493,11 @@ def correlate(param: str, collected: dict[tuple[str, str], list]) -> dict:
     # --- exposure ------------------------------------------------------------
     exposure_rows = [
         {"source": src, "selectors": sorted(values)}
-        for src, values in sorted(exposure.items())
+        for src, values in sorted(exposed.items())
     ]
+
+    breach_rows = exposure.breaches(collected)
+    stealer_rows = exposure.stealers(collected)
 
     # --- employee match --------------------------------------------------------
     known_names = {n.lower() for n in identity.get("name", {})}
@@ -432,6 +514,10 @@ def correlate(param: str, collected: dict[tuple[str, str], list]) -> dict:
         "photos": [{"picture": p, "sources": sorted(s)} for p, s in photos.items()],
         "reuse": reuse_rows,
         "exposure": exposure_rows,
+        "recovery": exposure.recovery_hints(collected),
+        "breaches": breach_rows,
+        "stealers": stealer_rows,
+        "exposure_summary": exposure.summary(breach_rows, stealer_rows),
         "org_matches": org_matches,
         "avatar_matches": avatar_matches,
     }
@@ -461,7 +547,22 @@ def p_crossref(param):
             f"{counts['confirmed']} confirmed · {counts['likely']} likely",
         )
     ]
-    for idx, acc in enumerate(a for a in accounts if a["confidence"] != "candidate"):
+    signups = [a for a in accounts if a["kind"] == "registration"]
+    if signups:
+        gather.append(
+            {
+                "name-node": "CR-signups",
+                "title": f"{len(signups)} sites registered",
+                "subtitle": ", ".join(a["platform"] for a in signups[:6]),
+                "icon": "fas fa-envelope-open-text",
+                "link": LINK,
+                "help": ", ".join(a["platform"] for a in signups),
+            }
+        )
+    strong = [
+        a for a in accounts if a["kind"] == "account" and a["confidence"] != "candidate"
+    ]
+    for idx, acc in enumerate(strong):
         gather.append(
             {
                 "name-node": f"CR-acc-{idx}",
@@ -479,7 +580,9 @@ def p_crossref(param):
         ("phone", "fas fa-phone"),
         ("wallet", "fas fa-wallet"),
     ):
-        for idx, row in enumerate(report["identity"].get(key, [])[:5]):
+        for idx, row in enumerate(
+            [r for r in report["identity"].get(key, []) if not r.get("doubtful")][:5]
+        ):
             gather.append(
                 {
                     "name-node": f"CR-{key}-{idx}",
@@ -501,12 +604,18 @@ def p_crossref(param):
                 "help": f"perceptual hash distance {match['distance']}/64",
             }
         )
+    facts = report["exposure_summary"]
+    detail = {
+        "leaks": f"{facts['breaches']} breaches, {facts['with_passwords']} with passwords",
+        "hudsonrock": f"{facts['infected_computers']} infected computers",
+    }
     for idx, row in enumerate(report["exposure"]):
         gather.append(
             {
                 "name-node": f"CR-exp-{idx}",
                 "title": row["source"],
-                "subtitle": ", ".join(row["selectors"]),
+                "subtitle": detail.get(row["source"]) or ", ".join(row["selectors"]),
+                "help": ", ".join(row["selectors"]),
                 "icon": "fas fa-skull-crossbones",
                 "link": LINK,
             }
@@ -554,7 +663,7 @@ def p_crossref(param):
         )
         photo["reverse_search"] = links
     # handle patterns for the best-supported full name (shown, not run)
-    best = (report["identity"].get("name") or [None])[0]
+    best = best_name(report)
     report["username_candidates"] = (
         insights.username_candidates(best["value"]) if best else []
     )
@@ -603,7 +712,7 @@ def p_crossref(param):
                     }
                 }
             )
-    top_name = (report["identity"].get("name") or [None])[0]
+    top_name = best
     if top_name and top_name["score"] >= 2:
         profile.append({"name": top_name["value"]})
 
