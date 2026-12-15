@@ -95,7 +95,7 @@ username does not prove that two accounts belong to the same person.
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE), [NOTICE](NOTICE) and
-[CREDITS](CREDITS.md). By Emre Köybaşı.
+[CREDITS](CREDITS.md).
 
 ---
 
