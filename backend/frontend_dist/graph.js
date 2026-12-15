@@ -706,7 +706,7 @@
 
   function layoutOptions(randomize) {
     // up to this size every label is readable, so the layout keeps room for it
-    var roomy = cy.nodes(":visible").length <= 90;
+    var roomy = cy.nodes(":visible").length <= 400;
     return {
       name: window.cytoscapeFcose ? "fcose" : "cose",
       quality: "proof", randomize: !!randomize, animate: !randomize, animationDuration: 450,
