@@ -19,7 +19,6 @@ node_modules/
 # Dev tooling
 justfile
 osinttoys
-.claude/
 
 # CI/CD & deployment configs
 .gitlab-ci.yml
